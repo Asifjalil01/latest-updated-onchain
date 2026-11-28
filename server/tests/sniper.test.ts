@@ -4113,6 +4113,157 @@ test('v1.45.5: Pulse optimal defaults, independent RugCheck/conviction controls,
   }
 });
 
+test('v1.45.6: Pulse forwards rcReport & Stage 2 WS open_prices, bot.py screens >3 launches in parallel, batch-refreshes prices once, and enforces intra-batch narrative cap', async () => {
+  const { PumpPortalWsProvider } = await import('../providers/pumpportal');
+  const pp = new PumpPortalWsProvider();
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sniper-fast-pulse-'));
+  try {
+    const baseTs = Date.now() - 4 * 60_000;
+    const wsStage2Mint = 'FastPulseWsStage2Mint111111111111111111111pump';
+    pp.ingestFrame(
+      { mint: wsStage2Mint, symbol: 'FST2', txType: 'create', traderPublicKey: 'DevFst21111111111111111111111111111111111111', solAmount: 1.5, vSolInBondingCurve: 31.5, vTokensInBondingCurve: 950_000_000, marketCapSol: 33 },
+      baseTs
+    );
+    for (let i = 0; i < 16; i += 1) {
+      pp.ingestFrame(
+        {
+          mint: wsStage2Mint,
+          txType: 'buy',
+          traderPublicKey: `FastBuyer${i}1111111111111111111111111111111`,
+          solAmount: 2.0,
+          vSolInBondingCurve: 42.0 + i * 2.5,
+          vTokensInBondingCurve: 560_000_000 - i * 8_000_000,
+          marketCapSol: 120 + i * 6,
+        },
+        baseTs + 10_000 + i * 1_500
+      );
+    }
+
+    const mgr = new SniperManager({ baseDir: tmpDir, startTimers: false });
+    (mgr as any).solPriceUsd = 150;
+    mgr.attachOrchestrator({
+      pumpPortal: pp,
+      signer: { isUnlocked: () => false, getPublicKey: () => null, getMaskedPublicKey: () => 'Locked' },
+      rpcPool: { getHealthSnapshot: () => [] },
+    } as any);
+
+    (mgr as any).fetchJsonWithTimeout = async (url: string) => {
+      if (url.includes(`rugcheck.xyz/v1/tokens/${wsStage2Mint}/report`)) {
+        return {
+          score_normalised: 8,
+          creator: 'DevFst21111111111111111111111111111111111111',
+          insiderNetworks: [],
+          insidersDetected: 0,
+          risks: [],
+          topHolders: [],
+        };
+      }
+      return null;
+    };
+
+    mgr.resetSettingsToDefault('pulse');
+    const disc = await mgr.discoverPulseSignals({ force: true });
+    assert.ok(disc.signals.some((s) => s.mint === wsStage2Mint && s.status === 'AUTO_BUY'));
+
+    const feed = mgr.getPumpPortalFeed();
+    const sig = feed.pulse_signals.find((s) => s.mint === wsStage2Mint) as any;
+    assert.ok(sig, 'Expected wsStage2Mint in bridge pulse_signals');
+    assert.equal(sig.rcReport?.score_normalised, 8, 'Expected cached rcReport forwarded across bridge');
+    assert.ok(typeof sig.rcFetchedAtMs === 'number' && sig.rcFetchedAtMs > 0);
+    assert.ok((feed.open_prices[wsStage2Mint]?.priceUsd ?? 0) > 0, 'Expected live Stage 2 WS price forwarded in open_prices');
+
+    // Python bot.py: prefetched rcReport avoids duplicate RugCheck fetch, 4 ranked coins screen concurrently in <0.9s,
+    // single batch DexScreener price refresh replaces N sequential single-mint requests, and narrative cap still holds
+    const pyScript = [
+      'import sys, types, json, time',
+      'req = types.ModuleType("requests")',
+      'class DummySess:',
+      '    def get(self, *a, **k): raise RuntimeError("no net")',
+      '    def post(self, *a, **k): raise RuntimeError("no net")',
+      'req.Session = lambda: DummySess()',
+      'sys.modules["requests"] = req',
+      'sys.path.insert(0, "sniper")',
+      'import bot',
+      `TMP_DIR = ${JSON.stringify(tmpDir)}`,
+      'bot._base_dir = lambda: TMP_DIR',
+      'bot.log = lambda *a, **k: None',
+      'bot._ws_pulse_signals.clear()',
+      'bot._pulse_pending_mints.clear()',
+      'bot._pulse_pairs.clear()',
+      'bot._ws_open_prices.clear()',
+      'bot._prefetched_rugcheck.clear()',
+      'bot._rug_cache.clear()',
+      'bot._transient_rug_cooldown.clear()',
+      'bot._rejected_symbol_cooldown.clear()',
+      'now_ms = int(time.time() * 1000)',
+      'm1 = "FastMintOne11111111111111111111111111111pump"',
+      'm2 = "FastMintTwoDup111111111111111111111111111111"',
+      'm3 = "FastMintThree1111111111111111111111111111111"',
+      'm4 = "FastMintFour11111111111111111111111111111111"',
+      'bot._ingest_ws_bridge_payload({',
+      '  "ok": True,',
+      '  "open_prices": {m1: {"priceUsd": 0.0000222, "liquidityUsd": 19500.0, "lastTradeAtMs": now_ms - 300}},',
+      '  "pulse_signals": [',
+      '    {"mint": m1, "symbol": "GROK", "stage": "stage2", "dexId": "pumpfun", "curvePct": 72.0, "realSol": 61.0, "riskScore": 6, "status": "AUTO_BUY", "rcReport": {"score_normalised": 6, "risks": [], "insiderNetworks": [], "topHolders": []}},',
+      '    {"mint": m2, "symbol": "GROK2", "stage": "stage3", "dexId": "pumpswap", "curvePct": 100.0, "liquidityUsd": 32000.0, "riskScore": 8, "status": "AUTO_BUY", "rcReport": {"score_normalised": 8, "risks": [], "insiderNetworks": [], "topHolders": []}},',
+      '    {"mint": m3, "symbol": "MARS", "stage": "stage3", "dexId": "pumpswap", "curvePct": 100.0, "liquidityUsd": 28000.0, "riskScore": 9, "status": "AUTO_BUY", "rcReport": {"score_normalised": 9, "risks": [], "insiderNetworks": [], "topHolders": []}},',
+      '    {"mint": m4, "symbol": "BELIEVE", "stage": "stage3", "dexId": "pumpswap", "curvePct": 100.0, "liquidityUsd": 26000.0, "riskScore": 10, "status": "AUTO_BUY", "rcReport": {"score_normalised": 10, "risks": [], "insiderNetworks": [], "topHolders": []}},',
+      '  ],',
+      '})',
+      'rc_network_calls = []',
+      'def mock_fetch_rc(m):',
+      '    rc_network_calls.append(m)',
+      '    return {"score_normalised": 6, "risks": [], "insiderNetworks": [], "topHolders": []}',
+      'bot._fetch_rugcheck_report = mock_fetch_rc',
+      'bot._ORIG_FETCH_RUGCHECK_REPORT = mock_fetch_rc',
+      'ds_urls = []',
+      'def mk_pair(m, sym, dex, liq, px, buys):',
+      '    return {"baseToken": {"address": m, "symbol": sym}, "dexId": dex, "pairAddress": "P_" + sym, "priceUsd": str(px), "pairCreatedAt": now_ms - 5 * 60000, "liquidity": {"usd": liq}, "volume": {"m5": 9000}, "txns": {"m5": {"buys": buys, "sells": 8}}, "_pumpportal": {"curve_pct": 72.0 if dex == "pumpfun" else 100.0, "real_sol": 61.0, "migrated": dex != "pumpfun", "unique_traders_5m": 20}}',
+      'def mock_get_json(url, params=None, timeout=6, headers=None):',
+      '    ds_urls.append(url)',
+      '    if "tokens/v1/solana/" in url:',
+      '        if len(ds_urls) == 1:',
+      '            return [mk_pair(m1, "GROK", "pumpfun", 19500, 0.000019, 60), mk_pair(m2, "GROK2", "pumpswap", 32000, 0.000030, 50), mk_pair(m3, "MARS", "pumpswap", 28000, 0.000040, 40), mk_pair(m4, "BELIEVE", "pumpswap", 26000, 0.000050, 30)]',
+      '        return [mk_pair(m3, "MARS", "pumpswap", 28000, 0.000044, 42), mk_pair(m4, "BELIEVE", "pumpswap", 26000, 0.000055, 32)]',
+      '    return None',
+      'bot.get_json = mock_get_json',
+      'bot._ORIG_GET_JSON = mock_get_json',
+      'def slow_rpc_mint(m, cfg=None):',
+      '    time.sleep(0.25)',
+      '    return {"mint_auth": None, "freeze_auth": None, "decimals": 6, "supply_ui": 1_000_000_000.0, "disallowed_extensions": []}',
+      'bot._rpc_mint_account_info = slow_rpc_mint',
+      'bot._resolve_creator_via_rpc = lambda *a, **k: ""',
+      'bot._analyze_sybil_details = lambda *a, **k: {"shared_cnt": 0, "shared_funder": None, "dev_shared_funder": None, "fresh_cnt": 0, "fresh_pct": 0.0}',
+      'bot._check_sell_route = lambda *a, **k: (True, "ok")',
+      'bot._evaluate_sol_regime = lambda c: {"action": "ok", "size_mult": 1.0}',
+      'bot._evaluate_streak_throttle = lambda a, c: {"action": "ok", "size_mult": 1.0}',
+      'bot.get_sol_price_usd = lambda *a, **k: (150.0, time.time())',
+      'bot.fetch_candidate_mints = lambda c: [m1, m2, m3, m4]',
+      'cfg_fast = {**bot.CONFIG, "mode": "paper", "smart_money_scan_mode": "pulse_only", "max_open_positions": 3, "pulse_trade_size_usd": 2.0, "narrative_cap_enabled": True, "max_same_narrative_positions": 1, "parallel_rug_screen_enabled": True}',
+      'acct = bot.TradingAccount(cfg_fast, mode="paper")',
+      't0 = time.time()',
+      'bot.scan_and_buy(acct, cfg_fast)',
+      'elapsed = time.time() - t0',
+      'pos = acct.state["positions"]',
+      'print(json.dumps({"elapsed": round(elapsed, 3), "rc_network_calls": len(rc_network_calls), "ds_calls": len(ds_urls), "ds_urls": ds_urls, "bought_mints": sorted(pos.keys()), "m1_entry": (pos.get(m1) or {}).get("entry_price"), "m3_entry": (pos.get(m3) or {}).get("entry_price"), "m4_entry": (pos.get(m4) or {}).get("entry_price"), "m2_in_pos": m2 in pos}))',
+    ].join('\n');
+
+    const rawPy = execFileSync('python3', ['-c', pyScript], { encoding: 'utf-8' });
+    const pyOut = JSON.parse(rawPy.trim().split('\n').pop() || '{}');
+    assert.ok(pyOut.elapsed < 0.9, `Expected 4-coin parallel screen + batch buy < 0.9s, took ${pyOut.elapsed}s`);
+    assert.equal(pyOut.rc_network_calls, 0, 'Expected prefetched bridge rcReport to skip redundant RugCheck HTTP calls');
+    assert.equal(pyOut.ds_calls, 2, 'Expected exactly 1 candidate batch DS call + 1 pre-buy batch DS refresh call');
+    assert.equal(pyOut.m2_in_pos, false, 'Expected GROK2 to be skipped by intra-batch narrative cap after GROK bought');
+    assert.ok(Math.abs((pyOut.m1_entry ?? 0) - 0.0000222) < 1e-9, `Expected m1 WS live price 0.0000222, got ${pyOut.m1_entry}`);
+    assert.ok(Math.abs((pyOut.m3_entry ?? 0) - 0.000044) < 1e-9, `Expected m3 batch DS price 0.000044, got ${pyOut.m3_entry}`);
+    assert.ok(Math.abs((pyOut.m4_entry ?? 0) - 0.000055) < 1e-9, `Expected m4 batch DS price 0.000055, got ${pyOut.m4_entry}`);
+  } finally {
+    pp.stop();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+
 
 
 

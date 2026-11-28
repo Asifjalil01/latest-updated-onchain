@@ -2,6 +2,23 @@
 
 All notable changes to **Solana Spot Bot** are documented in this file.
 
+## v1.45.6 — Low-Latency Pulse Execution, Cached RugCheck/WS Bridge & Parallel Screening
+
+**Risk Warning: Trading can lose all of your money.**
+
+### Fixed & Improved
+- **Eliminated 10–16s Signal-to-Buy Delay in Pulse & Sniper (`server/sniperManager.ts`, `sniper/bot.py`)**:
+  - Updated `SniperManager` to forward fresh (`<= 25s`) pre-screened RugCheck reports (`rcReport` + `rcFetchedAtMs`) and Stage 2 bonding-curve WebSocket prices (`open_prices`) directly into the `bot.py` feed, eliminating redundant post-ranking RugCheck fetches.
+  - Added a 250-entry `rcReportCache` in `precheckAlphaRug()`, started WebSocket Stage 2–3 RugCheck pre-screening concurrently with external discovery fetches, tightened upstream HTTP timeouts (`2000–2400ms`), and sped up the `smartTimer` scheduler tick (`4s -> 2s`) so `pulse_refresh_interval_sec` fires with minimal jitter.
+- **Parallel Batch Screening & Health-Ordered RPC Failover (`sniper/bot.py`)**:
+  - Expanded parallel launch screening (`parallel_rug_screen_enabled`) from `3` to up to `8` shortlisted candidates simultaneously (`ThreadPoolExecutor`), logging total screening duration (`⚡ Screened N launch(es) in X.XXs`), and reordered `hard_rug_check()` so fast local checks reject bad launches before making RPC calls.
+  - Executed `_evaluate_creator_history` and `_analyze_sybil_details` concurrently, added health-based RPC failover cooldowns (`_mark_rpc_bad`), cached mint account lookups (`30s` TTL) and prior creator DexScreener lookups (`60s` TTL), and tightened RPC/HTTP timeouts across mint, holder, route, and creator checks.
+- **Single Batch Price Refresh Before Execution & Intra-Batch Narrative Cap (`sniper/bot.py`)**:
+  - Replaced sequential per-coin DexScreener price lookups right before `acct.buy()` with a single batched multi-mint price lookup (`<= 1.6s`) combined with fresh (`< 3s`) Stage 2 WebSocket prices while re-checking `narrative_cap_enabled` immediately before each buy in a batch.
+- **Changelog & Version Tracking**: Updated version to `1.45.6` in `package.json` and documented all changes in `CHANGELOG.md`.
+
+---
+
 ## v1.45.5 — Ready-to-Trade Pulse Defaults, Independent RugCheck/Sizing Controls & Transient 20s Retry
 
 **Risk Warning: Trading can lose all of your money.**

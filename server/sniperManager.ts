@@ -413,7 +413,7 @@ export class SniperManager {
             );
           }
         }
-      }, 4_000);
+      }, 2_000);
       smartTimer.unref();
     }
   }
@@ -1541,6 +1541,8 @@ export class SniperManager {
     { checkedAtMs: number; safe: boolean; reason?: string; rcScore?: number; pendingReport?: boolean; strictApplied?: boolean }
   >();
 
+  private rcReportCache = new Map<string, { fetchedAtMs: number; report: any }>();
+
   private alphaSignalsBuffer: Array<{
     id: string;
     mint: string;
@@ -1582,7 +1584,7 @@ export class SniperManager {
     }
 
     try {
-      const rc = await this.fetchJsonWithTimeout(`https://api.rugcheck.xyz/v1/tokens/${mint}/report`, 2800);
+      const rc = await this.fetchJsonWithTimeout(`https://api.rugcheck.xyz/v1/tokens/${mint}/report`, 2000);
       if (!rc || typeof rc !== 'object' || (!Array.isArray(rc.risks) && rc.score == null)) {
         const missingRes = isStrict
           ? {
@@ -1600,6 +1602,31 @@ export class SniperManager {
             };
         this.alphaRugPrecheckCache.set(mint, missingRes);
         return missingRes;
+      }
+
+      this.rcReportCache.set(mint, {
+        fetchedAtMs: now,
+        report: {
+          ...(rc.creator ? { creator: rc.creator } : {}),
+          ...(rc.creatorBalance !== undefined ? { creatorBalance: rc.creatorBalance } : {}),
+          ...(Array.isArray(rc.creatorTokens) ? { creatorTokens: rc.creatorTokens.slice(0, 15) } : {}),
+          ...(rc.token ? { token: rc.token } : {}),
+          ...(rc.score !== undefined ? { score: rc.score } : {}),
+          ...(rc.score_normalised !== undefined ? { score_normalised: rc.score_normalised } : {}),
+          ...(rc.rugged !== undefined ? { rugged: rc.rugged } : {}),
+          ...(rc.mintAuthority !== undefined ? { mintAuthority: rc.mintAuthority } : {}),
+          ...(rc.freezeAuthority !== undefined ? { freezeAuthority: rc.freezeAuthority } : {}),
+          ...(Array.isArray(rc.insiderNetworks) ? { insiderNetworks: rc.insiderNetworks } : {}),
+          ...(rc.insidersDetected !== undefined ? { insidersDetected: rc.insidersDetected } : {}),
+          ...(rc.knownAccounts ? { knownAccounts: rc.knownAccounts } : {}),
+          ...(Array.isArray(rc.markets) ? { markets: rc.markets } : {}),
+          ...(Array.isArray(rc.risks) ? { risks: rc.risks } : {}),
+          ...(Array.isArray(rc.topHolders) ? { topHolders: rc.topHolders.slice(0, 20) } : {}),
+        },
+      });
+      if (this.rcReportCache.size > 250) {
+        const oldRcKey = this.rcReportCache.keys().next().value;
+        if (oldRcKey) this.rcReportCache.delete(oldRcKey);
       }
 
       const rawNorm = rc.score_normalised;
@@ -2566,33 +2593,42 @@ export class SniperManager {
         }
       }
 
-      // 2) Live Migration Buffer + Pump.fun Active Stage 2 Curves + GeckoTerminal Migrated AMM Pools
+      // 2) Pre-screen WS-qualified Stage 2-3 mints IN PARALLEL with Pump.fun & GeckoTerminal fetches
+      const wsRcTargets = staged.filter((s) => s.qualifies).map((s) => s.mint).slice(0, 8);
+      const rcResults = new Map<string, { safe: boolean; reason?: string; rcScore?: number; pendingReport?: boolean }>();
+      const wsRcPromise =
+        wsRcTargets.length > 0
+          ? Promise.all(wsRcTargets.map(async (m) => [m, await this.precheckAlphaRug(m, pulseRcSettings)] as const))
+          : Promise.resolve([] as Array<readonly [string, { safe: boolean; reason?: string; rcScore?: number; pendingReport?: boolean }]>);
+
       if (wantStage3 && pp && typeof pp.getMigrationFeed === 'function') {
         for (const ev of pp.getMigrationFeed(1_800_000).slice(0, 15)) {
           if (ev?.mint && !seenMints.has(ev.mint)) extStage3Mints.add(ev.mint);
         }
       }
 
-      const [pfStage2Res1, pfStage2Res2, gtNew, gtTrending] = await Promise.all([
+      const [wsRcPairs, pfStage2Res1, pfStage2Res2, gtNew, gtTrending] = await Promise.all([
+        wsRcPromise,
         wantStage2
           ? this.fetchJsonWithTimeout(
               'https://frontend-api-v3.pump.fun/coins?offset=0&limit=50&sort=last_trade_timestamp&order=DESC&includeNsfw=false&complete=false',
-              3500
+              2200
             )
           : Promise.resolve(null),
         wantStage2
           ? this.fetchJsonWithTimeout(
               'https://frontend-api-v3.pump.fun/coins?offset=50&limit=50&sort=last_trade_timestamp&order=DESC&includeNsfw=false&complete=false',
-              3500
+              2200
             )
           : Promise.resolve(null),
         wantStage3
-          ? this.fetchJsonWithTimeout('https://api.geckoterminal.com/api/v2/networks/solana/new_pools?page=1', 4000)
+          ? this.fetchJsonWithTimeout('https://api.geckoterminal.com/api/v2/networks/solana/new_pools?page=1', 2400)
           : Promise.resolve(null),
         wantStage3
-          ? this.fetchJsonWithTimeout('https://api.geckoterminal.com/api/v2/networks/solana/trending_pools', 4000)
+          ? this.fetchJsonWithTimeout('https://api.geckoterminal.com/api/v2/networks/solana/trending_pools', 2400)
           : Promise.resolve(null),
       ]);
+      for (const [m, res] of wsRcPairs) rcResults.set(m, res);
 
       const pfStage2Meta = new Map<
         string,
@@ -2662,7 +2698,7 @@ export class SniperManager {
       if (combinedMints.length > 0) {
         const dsPairs = await this.fetchJsonWithTimeout(
           `https://api.dexscreener.com/tokens/v1/solana/${combinedMints.join(',')}`,
-          4500
+          2400
         );
         const bestStage2ByMint = new Map<string, any>();
         const bestStage3ByMint = new Map<string, any>();
@@ -2836,9 +2872,11 @@ export class SniperManager {
         }
       }
 
-      // 3) Parallel RugCheck pre-screen on all qualifying Stage 2 & Stage 3 coins before marking AUTO_BUY / READY
-      const rcTargets = staged.filter((s) => s.qualifies).map((s) => s.mint).slice(0, 14);
-      const rcResults = new Map<string, { safe: boolean; reason?: string; rcScore?: number; pendingReport?: boolean }>();
+      // 3) Parallel RugCheck pre-screen on remaining qualifying Stage 2 & Stage 3 coins not already screened in step 2
+      const rcTargets = staged
+        .filter((s) => s.qualifies && !rcResults.has(s.mint))
+        .map((s) => s.mint)
+        .slice(0, 14);
       if (rcTargets.length > 0) {
         const resPairs = await Promise.all(
           rcTargets.map(async (m) => [m, await this.precheckAlphaRug(m, pulseRcSettings)] as const)
@@ -3140,18 +3178,23 @@ export class SniperManager {
                 (!s.pair || this.isWithinSettingsAgeWindow(s.pair, settings, nowMs)))
           )
           .slice(0, 30)
-          .map((s) => ({
-            mint: s.mint,
-            symbol: s.symbol,
-            name: s.name,
-            source: s.source,
-            realSol: s.realSol,
-            devBuySol: s.devBuySol,
-            riskScore: s.riskScore,
-            status: this.manualAlphaSnipes.has(s.mint) ? 'MANUAL_QUEUED' : s.status,
-            tsMs: s.tsMs,
-            ...(s.pair ? { pair: s.pair } : {}),
-          }))
+          .map((s) => {
+            const rcCached = this.rcReportCache.get(s.mint);
+            const hasFreshRc = rcCached && nowMs - rcCached.fetchedAtMs <= 25_000;
+            return {
+              mint: s.mint,
+              symbol: s.symbol,
+              name: s.name,
+              source: s.source,
+              realSol: s.realSol,
+              devBuySol: s.devBuySol,
+              riskScore: s.riskScore,
+              status: this.manualAlphaSnipes.has(s.mint) ? 'MANUAL_QUEUED' : s.status,
+              tsMs: s.tsMs,
+              ...(s.pair ? { pair: s.pair } : {}),
+              ...(hasFreshRc ? { rcReport: rcCached.report, rcFetchedAtMs: rcCached.fetchedAtMs } : {}),
+            };
+          })
       : [];
 
     const pulseCutoff = nowMs - 10 * 60_000;
@@ -3166,21 +3209,26 @@ export class SniperManager {
                 (!s.pair || this.isWithinPulseAgeWindow(s.pair, settings, nowMs)))
           )
           .slice(0, 30)
-          .map((s) => ({
-            mint: s.mint,
-            symbol: s.symbol,
-            name: s.name,
-            stage: s.stage,
-            source: s.source,
-            dexId: s.dexId,
-            curvePct: s.curvePct,
-            realSol: s.realSol,
-            liquidityUsd: s.liquidityUsd,
-            riskScore: s.riskScore,
-            status: this.manualPulseBuys.has(s.mint) ? 'MANUAL_QUEUED' : s.status,
-            tsMs: s.tsMs,
-            ...(s.pair ? { pair: s.pair } : {}),
-          }))
+          .map((s) => {
+            const rcCached = this.rcReportCache.get(s.mint);
+            const hasFreshRc = rcCached && nowMs - rcCached.fetchedAtMs <= 25_000;
+            return {
+              mint: s.mint,
+              symbol: s.symbol,
+              name: s.name,
+              stage: s.stage,
+              source: s.source,
+              dexId: s.dexId,
+              curvePct: s.curvePct,
+              realSol: s.realSol,
+              liquidityUsd: s.liquidityUsd,
+              riskScore: s.riskScore,
+              status: this.manualPulseBuys.has(s.mint) ? 'MANUAL_QUEUED' : s.status,
+              tsMs: s.tsMs,
+              ...(s.pair ? { pair: s.pair } : {}),
+              ...(hasFreshRc ? { rcReport: rcCached.report, rcFetchedAtMs: rcCached.fetchedAtMs } : {}),
+            };
+          })
       : [];
 
     const cutoffHoldings = nowMs - 5 * 60_000;
@@ -3295,8 +3343,14 @@ export class SniperManager {
       }
     > = {};
     const smart_sells: Record<string, string[]> = {};
-    if (useWsExits && this.wsWatchedMints.length > 0 && typeof pp.getLiveMintSnapshots === 'function') {
-      const snaps = pp.getLiveMintSnapshots(this.wsWatchedMints, this.solPriceUsd);
+    const snapTargetMints = Array.from(
+      new Set([
+        ...(useWsExits ? this.wsWatchedMints : []),
+        ...pulse_signals.filter((s) => s.stage === 'stage2').map((s) => s.mint),
+      ])
+    );
+    if (snapTargetMints.length > 0 && typeof pp.getLiveMintSnapshots === 'function') {
+      const snaps = pp.getLiveMintSnapshots(snapTargetMints, this.solPriceUsd);
       const smartSet = new Set<string>(
         Array.isArray(settings.smart_wallets)
           ? settings.smart_wallets.map((w: any) => String(w || '').trim()).filter(Boolean)

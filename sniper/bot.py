@@ -342,12 +342,28 @@ RPC_URLS = [
     "https://api.mainnet-beta.solana.com",
 ]
 
+_rpc_url_cooldown = {}
+_rpc_cooldown_lock = threading.Lock()
+_mint_info_cache = {}
+_mint_info_lock = threading.Lock()
+_prefetched_rugcheck = {}
+_prior_mint_ds_cache = {}
+
+def _mark_rpc_bad(url, ttl=15.0):
+    if not url:
+        return
+    with _rpc_cooldown_lock:
+        _rpc_url_cooldown[url] = time.time() + ttl
+
 def _get_rpc_urls(cfg=None):
     c = cfg or CONFIG
     custom = str(c.get("custom_rpc_url") or "").strip() if opt_on(c, "custom_rpc_url", True) else ""
-    if custom.startswith("http://") or custom.startswith("https://"):
-        return [custom] + [u for u in RPC_URLS if u != custom]
-    return list(RPC_URLS)
+    base = [custom] + [u for u in RPC_URLS if u != custom] if (custom.startswith("http://") or custom.startswith("https://")) else list(RPC_URLS)
+    now_ts = time.time()
+    with _rpc_cooldown_lock:
+        healthy = [u for u in base if _rpc_url_cooldown.get(u, 0.0) <= now_ts]
+        cooled = [u for u in base if _rpc_url_cooldown.get(u, 0.0) > now_ts]
+    return healthy + cooled
 KNOWN_POOL_OR_BURN_OWNERS = {
     "11111111111111111111111111111111",
     "5Q544fKrFoe6tsEbD7S8EmxGTJYAKtTVhAW5Q5pge4j1",
@@ -413,6 +429,7 @@ def get_json(url, params=None, timeout=6, headers=None):
         return r.json()
     except Exception:
         return None
+_ORIG_GET_JSON = get_json
 
 def _bridge_headers():
     token = (os.environ.get("SNIPER_BRIDGE_TOKEN") or "").strip()
@@ -822,6 +839,8 @@ def _ingest_ws_bridge_payload(resp):
                     _alpha_pending_mints[amint] = now_ts
                     if isinstance(ev.get("pair"), dict):
                         _alpha_pairs[amint] = ev["pair"]
+                    if isinstance(ev.get("rcReport"), dict):
+                        _prefetched_rugcheck[amint] = (now_ts, ev["rcReport"])
                     al_added += 1
         pl = resp.get("pulse_signals")
         if isinstance(pl, list):
@@ -846,7 +865,12 @@ def _ingest_ws_bridge_payload(resp):
                     _pulse_pending_mints[pmint] = now_ts
                     if isinstance(ev.get("pair"), dict):
                         _pulse_pairs[pmint] = ev["pair"]
+                    if isinstance(ev.get("rcReport"), dict):
+                        _prefetched_rugcheck[pmint] = (now_ts, ev["rcReport"])
                     pl_added += 1
+        if len(_prefetched_rugcheck) > 500:
+            for k in [k for k, (ts, _r) in list(_prefetched_rugcheck.items()) if now_ts - ts > 45.0] or list(_prefetched_rugcheck.keys())[:250]:
+                _prefetched_rugcheck.pop(k, None)
         if len(_ws_smart_buys) > 1000:
             for k in list(_ws_smart_buys.keys())[:500]:
                 _ws_smart_buys.pop(k, None)
@@ -932,7 +956,7 @@ SOURCES = [
 
 def fetch_candidate_mints(cfg, force=False):
     scan_mode = _get_scan_mode(cfg)
-    active_sources = [("pumpportal", 1.5, _src_pumpportal)] if scan_mode in ("smart_money_only", "alpha_signal_only", "pulse_only") else SOURCES
+    active_sources = [("pumpportal", 1.0, _src_pumpportal)] if scan_mode in ("smart_money_only", "alpha_signal_only", "pulse_only") else SOURCES
     by_src = {}
     lock = threading.Lock()
     def run(name, cd, fn):
@@ -1537,11 +1561,19 @@ def _is_transient_rug_error(reason):
 
 def _rpc_mint_account_info(mint, cfg=None):
     """Direct on-chain check of SPL/Token-2022 mint. Returns dict or None if RPC failed."""
+    now_ts = time.time()
+    with _mint_info_lock:
+        cached = _mint_info_cache.get(mint)
+        if cached and now_ts - cached[0] < 30.0:
+            return cached[1]
     body = {"jsonrpc": "2.0", "id": 1, "method": "getAccountInfo", "params": [mint, {"encoding": "jsonParsed"}]}
-    for url in _get_rpc_urls(cfg):
+    for idx, url in enumerate(_get_rpc_urls(cfg)):
         try:
-            r = _session.post(url, json=body, timeout=6, headers={**HEADERS, "Content-Type": "application/json"})
-            if r.status_code != 200: continue
+            r = _session.post(url, json=body, timeout=2.6 if idx == 0 else 2.2, headers={**HEADERS, "Content-Type": "application/json"})
+            if r.status_code != 200:
+                if r.status_code in (429, 500, 502, 503, 504):
+                    _mark_rpc_bad(url)
+                continue
             value = ((r.json().get("result") or {}).get("value") or {})
             parsed = ((value.get("data") or {}).get("parsed") or {})
             if parsed.get("type") == "mint":
@@ -1554,14 +1586,20 @@ def _rpc_mint_account_info(mint, cfg=None):
                     ext_name = str((ext or {}).get("extension") or "")
                     if ext_name in DISALLOWED_TOKEN2022_EXTENSIONS:
                         disallowed.append(ext_name)
-                return {
+                res_info = {
                     "mint_auth": inf.get("mintAuthority"),
                     "freeze_auth": inf.get("freezeAuthority"),
                     "decimals": decimals,
                     "supply_ui": supply_ui,
                     "disallowed_extensions": disallowed,
                 }
+                with _mint_info_lock:
+                    if len(_mint_info_cache) > 1000:
+                        _mint_info_cache.clear()
+                    _mint_info_cache[mint] = (now_ts, res_info)
+                return res_info
         except Exception:
+            _mark_rpc_bad(url)
             continue
     return None
 
@@ -1587,10 +1625,12 @@ def _rpc_top_holders_list(mint, supply_ui, exclude_addrs=None, cfg=None):
             r = _session.post(
                 url,
                 json={"jsonrpc": "2.0", "id": 1, "method": "getTokenLargestAccounts", "params": [mint, {"commitment": "confirmed"}]},
-                timeout=4,
+                timeout=2.0,
                 headers={**HEADERS, "Content-Type": "application/json"},
             )
             if r.status_code != 200:
+                if r.status_code in (429, 500, 502, 503, 504):
+                    _mark_rpc_bad(url)
                 continue
             vals = ((r.json().get("result") or {}).get("value") or [])[:15]
             if not vals:
@@ -1601,7 +1641,7 @@ def _rpc_top_holders_list(mint, supply_ui, exclude_addrs=None, cfg=None):
                 mr = _session.post(
                     url,
                     json={"jsonrpc": "2.0", "id": 2, "method": "getMultipleAccounts", "params": [addrs, {"encoding": "jsonParsed", "commitment": "confirmed"}]},
-                    timeout=4,
+                    timeout=2.0,
                     headers={**HEADERS, "Content-Type": "application/json"},
                 )
                 if mr.status_code == 200:
@@ -1620,6 +1660,7 @@ def _rpc_top_holders_list(mint, supply_ui, exclude_addrs=None, cfg=None):
                 non_pool.append({"address": addr, "owner": owner or addr, "pct": pct})
             return non_pool
         except Exception:
+            _mark_rpc_bad(url)
             continue
     return None
 
@@ -1642,15 +1683,17 @@ def _resolve_creator_via_rpc(mint, cfg=None):
         cached = _creator_addr_cache.get(mint)
         if cached and now_ts - cached[0] < 3600.0:
             return cached[1]
-    for url in _get_rpc_urls(cfg):
+    for url in _get_rpc_urls(cfg)[:2]:
         try:
             r = _session.post(
                 url,
                 json={"jsonrpc": "2.0", "id": 1, "method": "getSignaturesForAddress", "params": [mint, {"limit": 50}]},
-                timeout=3,
+                timeout=1.6,
                 headers={**HEADERS, "Content-Type": "application/json"},
             )
             if r.status_code != 200:
+                if r.status_code in (429, 500, 502, 503, 504):
+                    _mark_rpc_bad(url)
                 continue
             sigs = (r.json().get("result") or [])
             if not sigs:
@@ -1661,10 +1704,12 @@ def _resolve_creator_via_rpc(mint, cfg=None):
             tr = _session.post(
                 url,
                 json={"jsonrpc": "2.0", "id": 2, "method": "getTransaction", "params": [oldest_sig, {"encoding": "jsonParsed", "maxSupportedTransactionVersion": 0}]},
-                timeout=3,
+                timeout=1.6,
                 headers={**HEADERS, "Content-Type": "application/json"},
             )
             if tr.status_code != 200:
+                if tr.status_code in (429, 500, 502, 503, 504):
+                    _mark_rpc_bad(url)
                 continue
             keys = ((((tr.json().get("result") or {}).get("transaction") or {}).get("message") or {}).get("accountKeys") or [])
             for k in keys:
@@ -1678,6 +1723,7 @@ def _resolve_creator_via_rpc(mint, cfg=None):
                         _creator_addr_cache[mint] = (now_ts, creator)
                     return creator
         except Exception:
+            _mark_rpc_bad(url)
             continue
     return ""
 
@@ -1691,10 +1737,12 @@ def _rpc_owner_token_pct(mint, owner_addr, supply_ui, cfg=None):
         "method": "getTokenAccountsByOwner",
         "params": [owner_addr, {"mint": mint}, {"encoding": "jsonParsed", "commitment": "confirmed"}],
     }
-    for url in _get_rpc_urls(cfg):
+    for url in _get_rpc_urls(cfg)[:2]:
         try:
-            r = _session.post(url, json=body, timeout=3.5, headers={**HEADERS, "Content-Type": "application/json"})
+            r = _session.post(url, json=body, timeout=1.6, headers={**HEADERS, "Content-Type": "application/json"})
             if r.status_code != 200:
+                if r.status_code in (429, 500, 502, 503, 504):
+                    _mark_rpc_bad(url)
                 continue
             vals = ((r.json().get("result") or {}).get("value") or [])
             total_ui = 0.0
@@ -1705,6 +1753,7 @@ def _rpc_owner_token_pct(mint, owner_addr, supply_ui, cfg=None):
                     total_ui += ui
             return (total_ui / supply_ui) * 100.0
         except Exception:
+            _mark_rpc_bad(url)
             continue
     return None
 
@@ -1750,7 +1799,7 @@ def _check_sell_route(mint, decimals, price_usd, cfg, max_impact_pct=15.0, sol_p
                 "swapMode": "ExactIn",
             },
             headers={**HEADERS, **(hdrs or {})},
-            timeout=5,
+            timeout=2.5,
         )
         if r.status_code == 429:
             with _jup_quote_lock:
@@ -1802,10 +1851,11 @@ def _check_sell_route(mint, decimals, price_usd, cfg, max_impact_pct=15.0, sol_p
         return True, "jup_timeout"
 
 def _fetch_rugcheck_report(mint):
-    rep = get_json(f"{RUGC}/{mint}/report", timeout=6)
+    rep = get_json(f"{RUGC}/{mint}/report", timeout=3.0)
     if not isinstance(rep, dict) or (rep.get("score") is None and not isinstance(rep.get("risks"), list)):
-        rep = get_json(f"{RUGC}/{mint}/report/summary", timeout=5)
+        rep = get_json(f"{RUGC}/{mint}/report/summary", timeout=2.2)
     return rep
+_ORIG_FETCH_RUGCHECK_REPORT = _fetch_rugcheck_report
 
 # ---------------------------------------------------------------- owner / creator history & rugpull speed check
 _creator_hist_lock = threading.Lock()
@@ -1866,6 +1916,7 @@ def _record_creator_coin(creator, mint, symbol="", created_ms=0, rugged=False, r
         if not isinstance(coins, dict):
             coins = {}
         entry = coins.get(mint) if isinstance(coins.get(mint), dict) else {}
+        prev_snap = dict(entry)
         if not entry.get("first_seen_ms"):
             entry["first_seen_ms"] = now_ms
         if symbol and symbol != "?":
@@ -1882,6 +1933,8 @@ def _record_creator_coin(creator, mint, symbol="", created_ms=0, rugged=False, r
             if rug_reason:
                 entry["rug_reason"] = str(rug_reason)[:180]
         entry.setdefault("rugged", False)
+        if prev_snap == entry and mint in coins:
+            return
         coins[mint] = entry
         # Cap total tracked creators so disk footprint remains bounded
         if len(hist) > 2500:
@@ -1928,10 +1981,12 @@ def _rpc_earliest_tx_ms(address, cfg=None):
     if cached and now_ts - cached[0] < 180.0:
         return cached[1]
     body = {"jsonrpc": "2.0", "id": 1, "method": "getSignaturesForAddress", "params": [address, {"limit": 100}]}
-    for url in _get_rpc_urls(cfg):
+    for url in _get_rpc_urls(cfg)[:2]:
         try:
-            r = _session.post(url, json=body, timeout=4, headers={**HEADERS, "Content-Type": "application/json"})
+            r = _session.post(url, json=body, timeout=1.6, headers={**HEADERS, "Content-Type": "application/json"})
             if r.status_code != 200:
+                if r.status_code in (429, 500, 502, 503, 504):
+                    _mark_rpc_bad(url)
                 continue
             sigs = (r.json().get("result") or [])
             times = [int(s["blockTime"]) * 1000 for s in sigs if isinstance(s, dict) and s.get("blockTime")]
@@ -1942,6 +1997,7 @@ def _rpc_earliest_tx_ms(address, cfg=None):
                     _creator_rpc_cache.clear()
                 return earliest
         except Exception:
+            _mark_rpc_bad(url)
             continue
     return 0
 
@@ -1991,9 +2047,24 @@ def _evaluate_creator_history(mint, creator_addr, rep, cfg, pair=None):
                 prior_map[pmint] = cur
 
     # Enrich unknown/unmarked prior mints via DexScreener batch lookup to detect LP drains on earlier launches
-    unchecked_mints = [pm for pm, pinfo in list(prior_map.items())[:30] if not pinfo["rugged"]]
+    now_cache_ts = time.time()
+    unchecked_mints = []
+    for pm, pinfo in list(prior_map.items())[:15]:
+        if pinfo["rugged"]:
+            continue
+        ds_c = _prior_mint_ds_cache.get(pm)
+        if ds_c and now_cache_ts - ds_c[0] < 60.0:
+            c_c, c_r, c_rm = ds_c[1], ds_c[2], ds_c[3]
+            if c_c > 0 and (pinfo["created_ms"] <= 0 or c_c < pinfo["created_ms"]):
+                pinfo["created_ms"] = c_c
+            if c_r:
+                pinfo["rugged"] = True
+                if pinfo["rugged_at_ms"] <= 0 and c_rm > 0:
+                    pinfo["rugged_at_ms"] = c_rm
+        else:
+            unchecked_mints.append(pm)
     if unchecked_mints:
-        ds_list = get_json(f"{DEX}/tokens/v1/solana/{','.join(unchecked_mints)}", timeout=4)
+        ds_list = get_json(f"{DEX}/tokens/v1/solana/{','.join(unchecked_mints)}", timeout=2.2)
         if isinstance(ds_list, list):
             by_pm = {}
             for dp in ds_list:
@@ -2017,15 +2088,34 @@ def _evaluate_creator_history(mint, creator_addr, rep, cfg, pair=None):
                     pinfo["rugged"] = True
                     if pinfo["rugged_at_ms"] <= 0:
                         pinfo["rugged_at_ms"] = now_ms
+            for um in unchecked_mints:
+                pinfo_u = prior_map[um]
+                _prior_mint_ds_cache[um] = (now_cache_ts, pinfo_u["created_ms"], pinfo_u["rugged"], pinfo_u["rugged_at_ms"])
+            if len(_prior_mint_ds_cache) > 1000:
+                _prior_mint_ds_cache.clear()
 
-    # Compute rugpull speed (minutes after launch) for rugged coins, checking RPC earliest tx if launch timestamp missing
+    # Compute rugpull speed (minutes after launch) for rugged coins, checking RPC earliest tx in parallel if launch timestamp missing
+    missing_ts_rugged = [pm for pm, pinfo in prior_map.items() if pinfo["rugged"] and pinfo["created_ms"] <= 0][:3]
+    if len(missing_ts_rugged) > 1:
+        ts_pool = ThreadPoolExecutor(max_workers=len(missing_ts_rugged))
+        try:
+            ts_futs = [(pm, ts_pool.submit(_rpc_earliest_tx_ms, pm, cfg=cfg)) for pm in missing_ts_rugged]
+            for pm, f in ts_futs:
+                try:
+                    prior_map[pm]["created_ms"] = f.result(timeout=1.8)
+                except Exception:
+                    pass
+        finally:
+            ts_pool.shutdown(wait=False)
+    elif len(missing_ts_rugged) == 1:
+        pm = missing_ts_rugged[0]
+        prior_map[pm]["created_ms"] = _rpc_earliest_tx_ms(pm, cfg=cfg)
+
     fast_rug_min = None
     rugged_count = 0
     for pm, pinfo in list(prior_map.items()):
         if pinfo["rugged"]:
             rugged_count += 1
-            if pinfo["created_ms"] <= 0:
-                pinfo["created_ms"] = _rpc_earliest_tx_ms(pm, cfg=cfg)
             if pinfo["created_ms"] > 0 and pinfo["rugged_at_ms"] >= pinfo["created_ms"]:
                 delay_m = max(0.0, (pinfo["rugged_at_ms"] - pinfo["created_ms"]) / 60000.0)
                 if fast_rug_min is None or delay_m < fast_rug_min:
@@ -2283,7 +2373,7 @@ def _analyze_sybil_details(mint, rep, cfg, creator_addr="", known_pools=None, su
             pct_by_owner[owner] = pct
         else:
             pct_by_owner[owner] += pct
-        if len(targets) >= 6:
+        if len(targets) >= 5:
             break
     creator_clean = str(creator_addr or "").strip()
     if len(targets) < 2 and not (creator_clean and creator_clean not in excl and len(targets) >= 1):
@@ -2294,15 +2384,17 @@ def _analyze_sybil_details(mint, rep, cfg, creator_addr="", known_pools=None, su
         probe_list.append(creator_clean)
 
     def _probe_owner(owner_addr):
-        url = rpc_urls[0]
+        url = rpc_urls[0] if rpc_urls else RPC_URLS[0]
         try:
             r = _session.post(
                 url,
                 json={"jsonrpc": "2.0", "id": 1, "method": "getSignaturesForAddress", "params": [owner_addr, {"limit": 15}]},
-                timeout=1.4,
+                timeout=1.0,
                 headers={**HEADERS, "Content-Type": "application/json"},
             )
             if r.status_code != 200:
+                if r.status_code in (429, 500, 502, 503, 504):
+                    _mark_rpc_bad(url)
                 return None
             sigs = (r.json().get("result") or [])
             if not sigs or len(sigs) >= 15:
@@ -2317,10 +2409,12 @@ def _analyze_sybil_details(mint, rep, cfg, creator_addr="", known_pools=None, su
             tr = _session.post(
                 url,
                 json={"jsonrpc": "2.0", "id": 2, "method": "getTransaction", "params": [sig_str, {"encoding": "jsonParsed", "maxSupportedTransactionVersion": 0}]},
-                timeout=1.4,
+                timeout=1.0,
                 headers={**HEADERS, "Content-Type": "application/json"},
             )
             if tr.status_code != 200:
+                if tr.status_code in (429, 500, 502, 503, 504):
+                    _mark_rpc_bad(url)
                 return None
             keys = ((((tr.json().get("result") or {}).get("transaction") or {}).get("message") or {}).get("accountKeys") or [])
             for k in keys:
@@ -2329,16 +2423,17 @@ def _analyze_sybil_details(mint, rep, cfg, creator_addr="", known_pools=None, su
                 if pk and pk != owner_addr and is_sig:
                     return str(pk)
         except Exception:
+            _mark_rpc_bad(url)
             return None
         return None
 
     funder_counts = {}
     creator_funder = None
     fresh_owners = set()
-    pool = ThreadPoolExecutor(max_workers=min(7, len(probe_list)))
+    pool = ThreadPoolExecutor(max_workers=min(6, len(probe_list)))
     try:
         futs = [(o, pool.submit(_probe_owner, o)) for o in probe_list]
-        deadline = time.time() + 2.5
+        deadline = time.time() + 1.4
         for o, f in futs:
             rem = max(0.05, deadline - time.time())
             try:
@@ -2605,13 +2700,19 @@ def hard_rug_check(mint, cfg, age_s, pair=None):
     need_sell_probe = bool(px_usd and px_usd > 0 and (sell_sim_on or observed_sells < 2))
     sell_impact_cap = 10.0 if sell_sim_on else 15.0
 
+    prefetched_rc = None
+    if (use_rc or creator_chk_on) and _fetch_rugcheck_report is _ORIG_FETCH_RUGCHECK_REPORT and get_json is _ORIG_GET_JSON:
+        rc_entry = _prefetched_rugcheck.get(mint)
+        if rc_entry and time.time() - rc_entry[0] < 25.0 and isinstance(rc_entry[1], dict):
+            prefetched_rc = rc_entry[1]
+
     pool = ThreadPoolExecutor(max_workers=3)
     try:
         _rpc_params = len(inspect.signature(_rpc_mint_account_info).parameters)
     except Exception:
         _rpc_params = 1
     rpc_fut = pool.submit(_rpc_mint_account_info, mint, cfg) if _rpc_params >= 2 else pool.submit(_rpc_mint_account_info, mint)
-    rc_fut = pool.submit(_fetch_rugcheck_report, mint) if (use_rc or creator_chk_on) else None
+    rc_fut = None if prefetched_rc is not None else (pool.submit(_fetch_rugcheck_report, mint) if (use_rc or creator_chk_on) else None)
     if need_sell_probe:
         try:
             _sell_params = len(inspect.signature(_check_sell_route).parameters)
@@ -2648,7 +2749,7 @@ def hard_rug_check(mint, cfg, age_s, pair=None):
         else:
             has_k = bool(cfg.get("jupiter_api_key")) and opt_on(cfg, "jupiter_api_key", True)
             hdrs = {"x-api-key": cfg["jupiter_api_key"]} if has_k else None
-            jt = get_json(f"{JUP}/search", params={"query": mint}, headers=hdrs)
+            jt = get_json(f"{JUP}/search", params={"query": mint}, headers=hdrs, timeout=2.5)
             if isinstance(jt, dict): jt = jt.get("tokens") or jt.get("data") or []
             if isinstance(jt, list) and jt:
                 tok = next((t for t in jt if isinstance(t, dict) and t.get("id") == mint), None)
@@ -2674,31 +2775,19 @@ def hard_rug_check(mint, cfg, age_s, pair=None):
                 verdict = (False, f"pool depth too shallow (${pair_liq:.0f} < $2,500)")
 
         c_meta = None
-        rep = rc_fut.result() if rc_fut is not None else None
+        rep = prefetched_rc if prefetched_rc is not None else (rc_fut.result() if rc_fut is not None else None)
         if isinstance(rep, dict) and rep.get("creator"):
             creator_addr = str(rep.get("creator") or creator_addr)
-        if not creator_addr and (early_shield_on or creator_chk_on) and mint_info is not None:
+        if verdict[0] and not creator_addr and (early_shield_on or creator_chk_on) and mint_info is not None:
             creator_addr = _resolve_creator_via_rpc(mint, cfg=cfg)
         if creator_addr and isinstance(pair, dict):
             pair["_creator"] = creator_addr
 
-        # Owner / creator prior launch count & fast-rug speed check
-        if creator_addr or (isinstance(rep, dict) and rep.get("creatorTokens")):
-            c_res = _evaluate_creator_history(mint, creator_addr, rep, cfg, pair=pair)
-            c_meta = {
-                "creator": creator_addr,
-                "prior_launches": int(c_res.get("prior_launches") or 0),
-                "total_launches": int(c_res.get("total_launches") or (int(c_res.get("prior_launches") or 0) + (1 if creator_addr else 0))),
-                "rugged_count": int(c_res.get("rugged_count") or 0),
-                "fast_rug_min": c_res.get("fast_rug_min"),
-            }
-            if isinstance(pair, dict):
-                pair["_creator_stats"] = c_meta
-            if verdict[0] and not c_res.get("ok"):
-                verdict = (False, c_res.get("reason") or "creator failed rug history check")
+        known_pools = set()
+        rep_valid = isinstance(rep, dict) and (isinstance(rep.get("risks"), list) or rep.get("score") is not None)
 
         if verdict[0] and use_rc:
-            if not isinstance(rep, dict) or (not isinstance(rep.get("risks"), list) and rep.get("score") is None):
+            if not rep_valid:
                 if strict:
                     verdict = (False, "no rugcheck report yet (fail closed)")
             else:
@@ -2790,7 +2879,6 @@ def hard_rug_check(mint, cfg, age_s, pair=None):
                                 verdict = (False, f"creator on-chain holds {rpc_dev_pct:.1f}% > {max_dev_pct:.0f}% limit")
 
                 # Always register AMM/pool pubkeys from RugCheck markets so they are excluded from Top-10 holder %
-                known_pools = set()
                 if pair_addr:
                     known_pools.add(pair_addr)
                 for addr, kinfo in (rep.get("knownAccounts") or {}).items():
@@ -2852,7 +2940,7 @@ def hard_rug_check(mint, cfg, age_s, pair=None):
                     top10_pct = sum(non_pool_pcts[:10])
                     single_max_pct = max(non_pool_pcts) if non_pool_pcts else 0.0
 
-                if top10_pct is None and supply_ui > 0 and top10_enabled:
+                if verdict[0] and top10_pct is None and supply_ui > 0 and top10_enabled:
                     top10_pct, single_max_pct = _rpc_top_holders(mint, supply_ui, known_pools, cfg=cfg)
 
                 risks = rep.get("risks") if isinstance(rep.get("risks"), list) else []
@@ -2904,23 +2992,7 @@ def hard_rug_check(mint, cfg, age_s, pair=None):
                             if top3_pct > top3_cap:
                                 verdict = (False, f"top-3 early holders own {top3_pct:.1f}% > {top3_cap:.0f}% whale-split limit")
 
-                # Pro Desk Group 1A: Anti-Sybil Fresh-Wallet Shared-Funder Cluster Check (enabled on AMM + Pump.fun curves when shield ON)
-                if verdict[0] and sybil_on and (early_shield_on or not is_bonding_curve):
-                    max_shared = max(2, int(cfg.get("max_shared_funder_count", 3) or 3))
-                    syb = _analyze_sybil_details(mint, rep, cfg, creator_addr=creator_addr, known_pools=known_pools, supply_ui=supply_ui)
-                    dev_sh = syb.get("dev_shared_funder")
-                    shared_cnt = int(syb.get("shared_cnt") or 0)
-                    shared_funder = syb.get("shared_funder")
-                    if early_shield_on and dev_sh:
-                        f_short = f"{dev_sh[:6]}..."
-                        verdict = (False, f"dev-linked sybil bundle: creator + holder funded by {f_short}")
-                    elif shared_cnt >= max_shared:
-                        f_short = f"{shared_funder[:6]}..." if shared_funder else "unknown"
-                        verdict = (False, f"sybil cluster: {shared_cnt} fresh holders funded by {f_short} (>= {max_shared})")
-                    elif early_shield_on and young and int(syb.get("fresh_cnt") or 0) >= 4 and float(syb.get("fresh_pct") or 0.0) >= 20.0:
-                        verdict = (False, f"fresh-wallet sniper bundle ({syb['fresh_cnt']} new wallets hold {syb['fresh_pct']:.1f}%)")
-
-        # Pro Desk Group 1C: Reused Socials (Twitter/Telegram/Website recycling)
+        # Pro Desk Group 1C: Reused Socials (Twitter/Telegram/Website recycling) — fast local check before network Sybil/creator calls
         if verdict[0] and socials_on and isinstance(pair, dict):
             sym_s = str(((pair.get("baseToken") or {}).get("symbol") or "?"))
             social_urls = _extract_pair_social_urls(pair)
@@ -2929,6 +3001,45 @@ def hard_rug_check(mint, cfg, age_s, pair=None):
                 s_ok, s_reason, _ = _check_reused_socials(mint, sym_s, social_urls, max_reuse)
                 if not s_ok:
                     verdict = (False, s_reason)
+
+        # Run creator history check + Anti-Sybil cluster check IN PARALLEL when verdict is still clear
+        need_creator_eval = bool(verdict[0] and (creator_addr or (isinstance(rep, dict) and rep.get("creatorTokens"))))
+        need_sybil_eval = bool(verdict[0] and use_rc and rep_valid and sybil_on and (early_shield_on or not is_bonding_curve))
+        if need_creator_eval and need_sybil_eval:
+            ch_fut = pool.submit(_evaluate_creator_history, mint, creator_addr, rep, cfg, pair=pair)
+            syb_fut = pool.submit(_analyze_sybil_details, mint, rep, cfg, creator_addr=creator_addr, known_pools=known_pools, supply_ui=supply_ui)
+            c_res = ch_fut.result()
+            syb = syb_fut.result()
+        else:
+            c_res = _evaluate_creator_history(mint, creator_addr, rep, cfg, pair=pair) if need_creator_eval else None
+            syb = _analyze_sybil_details(mint, rep, cfg, creator_addr=creator_addr, known_pools=known_pools, supply_ui=supply_ui) if need_sybil_eval else None
+
+        if c_res is not None:
+            c_meta = {
+                "creator": creator_addr,
+                "prior_launches": int(c_res.get("prior_launches") or 0),
+                "total_launches": int(c_res.get("total_launches") or (int(c_res.get("prior_launches") or 0) + (1 if creator_addr else 0))),
+                "rugged_count": int(c_res.get("rugged_count") or 0),
+                "fast_rug_min": c_res.get("fast_rug_min"),
+            }
+            if isinstance(pair, dict):
+                pair["_creator_stats"] = c_meta
+            if verdict[0] and not c_res.get("ok"):
+                verdict = (False, c_res.get("reason") or "creator failed rug history check")
+
+        if verdict[0] and syb is not None:
+            max_shared = max(2, int(cfg.get("max_shared_funder_count", 3) or 3))
+            dev_sh = syb.get("dev_shared_funder")
+            shared_cnt = int(syb.get("shared_cnt") or 0)
+            shared_funder = syb.get("shared_funder")
+            if early_shield_on and dev_sh:
+                f_short = f"{dev_sh[:6]}..."
+                verdict = (False, f"dev-linked sybil bundle: creator + holder funded by {f_short}")
+            elif shared_cnt >= max_shared:
+                f_short = f"{shared_funder[:6]}..." if shared_funder else "unknown"
+                verdict = (False, f"sybil cluster: {shared_cnt} fresh holders funded by {f_short} (>= {max_shared})")
+            elif early_shield_on and young and int(syb.get("fresh_cnt") or 0) >= 4 and float(syb.get("fresh_pct") or 0.0) >= 20.0:
+                verdict = (False, f"fresh-wallet sniper bundle ({syb['fresh_cnt']} new wallets hold {syb['fresh_pct']:.1f}%)")
 
         # Pro Desk Group 1B: Smart Money Confluence Tracking
         if verdict[0] and isinstance(pair, dict):
@@ -4047,7 +4158,7 @@ def scan_and_buy(acct, cfg):
         if _should_stop():
             return
         chunk = fresh[i:i + 30]
-        data = get_json(f"{DEX}/tokens/v1/solana/{','.join(chunk)}")
+        data = get_json(f"{DEX}/tokens/v1/solana/{','.join(chunk)}", timeout=2.5)
         if not isinstance(data, list): continue
         for p in data:
             mint = (p.get("baseToken") or {}).get("address")
@@ -4156,10 +4267,11 @@ def scan_and_buy(acct, cfg):
         top_score = score_candidate(ranked[0][1], cfg, now_ms)
         log(f"⚡ Ranked {len(ranked)} passing launches (top: {top_sym} score={top_score:.1f})")
 
-    # 2. Run parallel or sequential hard_rug_check and enter in highest-momentum order until slots fill
+    # 2. Run parallel hard_rug_check across up to 8 ranked launches simultaneously, then batch-refresh prices once before buying
+    t_screen_start = time.time()
     pre_screened = {}
     if opt_on(cfg, "parallel_rug_screen_enabled", True) and len(ranked) > 1:
-        top_batch = ranked[:3]
+        top_batch = ranked[:min(8, len(ranked))]
         scr_pool = ThreadPoolExecutor(max_workers=len(top_batch))
         try:
             futs = [
@@ -4183,6 +4295,11 @@ def scan_and_buy(acct, cfg):
                     pass
         finally:
             scr_pool.shutdown(wait=False)
+
+    ready_candidates = []
+    _full_now, open_cnt_now, max_pos_now = acct.is_slots_full()
+    slots_left = max(1, (max_pos_now - open_cnt_now) if max_pos_now > 0 else len(ranked))
+    collect_limit = slots_left + (2 if acct.mode == "live" else 1)
 
     for mint, pair in ranked:
         if _should_stop():
@@ -4212,7 +4329,106 @@ def scan_and_buy(acct, cfg):
             continue
         if _should_stop():
             return
-        # Pro Desk Group 4C: Narrative / Ticker Stem Duplicate Cap
+        if opt_on(cfg, "narrative_cap_enabled", True):
+            max_same = max(1, int(cfg.get("max_same_narrative_positions", 1) or 1))
+            cand_stem = _extract_ticker_stem(symbol)
+            open_stems = sum(1 for op in acct.state["positions"].values() if _extract_ticker_stem(op.get("symbol", "")) == cand_stem)
+            if open_stems >= max_same:
+                with _stats_lock: _stats["rejects"]["narrative_cap"] = _stats["rejects"].get("narrative_cap", 0) + 1
+                if opt_on(cfg, "log_rejects", False):
+                    log(f"– {symbol} skipped: narrative stem '{cand_stem}' cap ({open_stems}/{max_same})")
+                continue
+        ready_candidates.append((mint, pair, symbol, age_s))
+        if len(ready_candidates) >= collect_limit:
+            break
+
+    if not ready_candidates:
+        return
+
+    # Single batch spot-price refresh across all ready candidates (instead of 1 sequential DexScreener HTTP round-trip per coin)
+    refreshed_quotes = {}
+    if acct.mode != "live":
+        now_ws_ms = time.time() * 1000.0
+        need_ds_mints = []
+        want_curve_by_mint = {}
+        pair_addr_by_mint = {}
+        with _ws_feed_lock:
+            ws_snap_copy = dict(_ws_open_prices)
+        for r_mint, r_pair, _r_sym, _r_age in ready_candidates:
+            cur_dex_low = str(r_pair.get("dexId") or "").strip().lower()
+            want_curve = cur_dex_low in ("pumpfun", "pump")
+            want_curve_by_mint[r_mint] = want_curve
+            pair_addr_by_mint[r_mint] = str(r_pair.get("pairAddress") or "").strip()
+            ws_snap = ws_snap_copy.get(r_mint)
+            ws_px = _f((ws_snap or {}).get("priceUsd"))
+            ws_age_ms = now_ws_ms - float((ws_snap or {}).get("lastTradeAtMs") or 0.0)
+            if want_curve and ws_px and ws_px > 0 and ((ws_snap or {}).get("lastTradeAtMs") is None or ws_age_ms <= 3000.0):
+                ws_liq = _f((ws_snap or {}).get("liquidityUsd"))
+                refreshed_quotes[r_mint] = (ws_px, ws_liq)
+            else:
+                need_ds_mints.append(r_mint)
+
+        if need_ds_mints:
+            try:
+                batch_ds = get_json(f"{DEX}/tokens/v1/solana/{','.join(need_ds_mints[:30])}", timeout=1.6)
+                best_fresh_by_mint = {}
+                if isinstance(batch_ds, list):
+                    for fp in batch_ds:
+                        if not isinstance(fp, dict):
+                            continue
+                        fmint = (fp.get("baseToken") or {}).get("address")
+                        if not fmint or fmint not in want_curve_by_mint:
+                            continue
+                        f_px = _f(fp.get("priceUsd"))
+                        if f_px is None or f_px <= 0:
+                            continue
+                        want_curve = want_curve_by_mint[fmint]
+                        f_dex = str(fp.get("dexId") or "").strip().lower()
+                        f_is_curve = f_dex in ("pumpfun", "pump")
+                        if want_curve and not f_is_curve:
+                            continue
+                        if not want_curve and f_is_curve:
+                            continue
+                        f_liq = _f((fp.get("liquidity") or {}).get("usd")) or 0.0
+                        f_addr = str(fp.get("pairAddress") or "").strip()
+                        cur_pair_addr = pair_addr_by_mint.get(fmint, "")
+                        addr_bonus = 1e12 if (cur_pair_addr and f_addr == cur_pair_addr) else 0.0
+                        score_pair = addr_bonus + f_liq
+                        prev_b = best_fresh_by_mint.get(fmint)
+                        if prev_b is None or score_pair > prev_b[0]:
+                            best_fresh_by_mint[fmint] = (score_pair, f_px, _f((fp.get("liquidity") or {}).get("usd")))
+                for fmint, (_sc, f_px, f_liq_opt) in best_fresh_by_mint.items():
+                    refreshed_quotes[fmint] = (f_px, f_liq_opt)
+            except Exception:
+                pass
+
+        missing_jup = [
+            r_mint for r_mint, r_pair, _rs, _ra in ready_candidates
+            if r_mint not in refreshed_quotes
+            and not want_curve_by_mint.get(r_mint, False)
+            and ((_f(r_pair.get("priceUsd")) or 0.0) <= 0.0 or r_pair.get("_synthetic"))
+        ]
+        if missing_jup:
+            try:
+                jup_now = _jupiter_prices(missing_jup, cfg)
+                for jm, jpx in jup_now.items():
+                    if jpx and jpx > 0:
+                        refreshed_quotes[jm] = (jpx, None)
+            except Exception:
+                pass
+
+    screen_elapsed_ms = int(max(1.0, (time.time() - t_screen_start) * 1000.0))
+    if len(ranked) > 1 or screen_elapsed_ms >= 800:
+        log(f"⚡ Screened {len(ranked)} launch(es) in {screen_elapsed_ms / 1000.0:.2f}s — executing {min(len(ready_candidates), slots_left)} entry(s)")
+
+    for mint, pair, symbol, age_s in ready_candidates:
+        if _should_stop():
+            return
+        if acct.is_slots_full()[0]:
+            break
+        if not acct.can_open()[0]:
+            break
+        # Re-verify narrative cap after preceding buys inside this batch
         if opt_on(cfg, "narrative_cap_enabled", True):
             max_same = max(1, int(cfg.get("max_same_narrative_positions", 1) or 1))
             cand_stem = _extract_ticker_stem(symbol)
@@ -4225,48 +4441,14 @@ def scan_and_buy(acct, cfg):
 
         price = _f(pair.get("priceUsd"))
         liq_usd = _f((pair.get("liquidity") or {}).get("usd"))
-        # Refresh spot price right before executing buy() so 1-5s hard_rug_check latency or cached Pulse snapshots cannot enter on stale prices
-        if acct.mode != "live":
-            try:
-                cur_dex_low = str(pair.get("dexId") or "").strip().lower()
-                cur_pair_addr = str(pair.get("pairAddress") or "").strip()
-                want_curve = cur_dex_low in ("pumpfun", "pump")
-                fresh_ds = get_json(f"{DEX}/tokens/v1/solana/{mint}", timeout=2.0)
-                if isinstance(fresh_ds, list) and fresh_ds:
-                    best_fresh = None
-                    best_fresh_score = -1.0
-                    for fp in fresh_ds:
-                        if not isinstance(fp, dict):
-                            continue
-                        f_px = _f(fp.get("priceUsd"))
-                        if f_px is None or f_px <= 0:
-                            continue
-                        f_dex = str(fp.get("dexId") or "").strip().lower()
-                        f_is_curve = f_dex in ("pumpfun", "pump")
-                        if want_curve and not f_is_curve:
-                            continue
-                        if not want_curve and f_is_curve:
-                            continue
-                        f_liq = _f((fp.get("liquidity") or {}).get("usd")) or 0.0
-                        f_addr = str(fp.get("pairAddress") or "").strip()
-                        addr_bonus = 1e12 if (cur_pair_addr and f_addr == cur_pair_addr) else 0.0
-                        if addr_bonus + f_liq > best_fresh_score:
-                            best_fresh_score = addr_bonus + f_liq
-                            best_fresh = fp
-                    if best_fresh is not None:
-                        refreshed_px = _f(best_fresh.get("priceUsd"))
-                        refreshed_liq = _f((best_fresh.get("liquidity") or {}).get("usd"))
-                        if refreshed_px and refreshed_px > 0:
-                            price = refreshed_px
-                        if refreshed_liq is not None and refreshed_liq > 0:
-                            liq_usd = refreshed_liq
-                elif (price is None or price <= 0) or pair.get("_synthetic"):
-                    jup_now = _jupiter_prices([mint], cfg)
-                    if jup_now.get(mint) and jup_now[mint] > 0 and not want_curve:
-                        price = jup_now[mint]
-            except Exception:
-                pass
-        if price is None or price <= 0: continue
+        if mint in refreshed_quotes:
+            rq_px, rq_liq = refreshed_quotes[mint]
+            if rq_px and rq_px > 0:
+                price = rq_px
+            if rq_liq is not None and rq_liq > 0:
+                liq_usd = rq_liq
+        if price is None or price <= 0:
+            continue
         smart_buyers = list(dict.fromkeys(
             str(w).strip()
             for w in (pair.get("_smart_buyers") if isinstance(pair.get("_smart_buyers"), list) else [])
