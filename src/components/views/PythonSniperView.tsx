@@ -194,6 +194,7 @@ const PYTHON_PRO_DESK_KEYS: Array<[string, 'bool' | 'int' | 'float' | 'string' |
   ['pulse_min_buys_m5', 'int'],
   ['pulse_min_buy_sell_ratio_m5', 'float'],
   ['pulse_min_unique_traders_5m', 'int'],
+  ['pulse_max_price_change_m5_pct', 'float'],
   ['pulse_rugcheck_max_score', 'float'],
   ['pulse_strict_rugcheck', 'bool'],
   ['pulse_conviction_sizing', 'bool'],
@@ -3361,7 +3362,7 @@ export function PythonSniperView() {
                   { id: 'both', label: 'Both (Stage 2 + 3)' },
                 ] as const
               ).map((opt) => {
-                const active = String(draftSettings.pulse_stage || 'both') === opt.id;
+                const active = String(draftSettings.pulse_stage || 'stage2') === opt.id;
                 return (
                   <button
                     key={opt.id}
@@ -3483,7 +3484,7 @@ export function PythonSniperView() {
                     void fetchPulseSignals(true);
                   }}
                   className="px-3 py-1.5 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 text-amber-600 dark:text-amber-300 border border-amber-500/30 text-xs font-semibold disabled:opacity-50"
-                  title="Restores recommended Pulse defaults ($2 size, TP +30% / SL -18% / Trail 8%, 50–86% curve, $20k AMM liq, RugCheck <= 45) and activates Pulse Mode"
+                  title="Restores recommended Early Stage 2 Pulse defaults ($2 size, TP +30% / SL -18% / Trail 8%, Stage 2 only, 25–65% curve, >=15 SOL, <=+150% 5m pump cap, RugCheck <= 45) and activates Pulse Mode"
                 >
                   {resettingDefaults === 'pulse' ? 'Resetting...' : 'Reset Best Defaults'}
                 </button>
@@ -3493,7 +3494,7 @@ export function PythonSniperView() {
                   onClick={async () => {
                     await saveQuickSniperSettings(
                       {
-                        pulse_stage: String(draftSettings.pulse_stage || 'both'),
+                        pulse_stage: String(draftSettings.pulse_stage || 'stage2'),
                         pulse_trade_size_usd: Number(draftSettings.pulse_trade_size_usd ?? 2),
                         pulse_take_profit_pct: Number(draftSettings.pulse_take_profit_pct ?? 30),
                         pulse_stop_loss_pct: Number(draftSettings.pulse_stop_loss_pct ?? 18),
@@ -3501,11 +3502,11 @@ export function PythonSniperView() {
                         pulse_max_hold_minutes: Number(draftSettings.pulse_max_hold_minutes ?? 45),
                         pulse_jito_tip_sol: Number(draftSettings.pulse_jito_tip_sol ?? 0.0005),
                         pulse_refresh_interval_sec: Number(draftSettings.pulse_refresh_interval_sec ?? 5),
-                        pulse_min_age_minutes: Number(draftSettings.pulse_min_age_minutes ?? 1.5),
+                        pulse_min_age_minutes: Number(draftSettings.pulse_min_age_minutes ?? 0.5),
                         pulse_max_age_minutes: Number(draftSettings.pulse_max_age_minutes ?? 120),
-                        pulse_stage2_min_curve_pct: Number(draftSettings.pulse_stage2_min_curve_pct ?? 50),
-                        pulse_stage2_max_curve_pct: Number(draftSettings.pulse_stage2_max_curve_pct ?? 86),
-                        pulse_stage2_min_real_sol: Number(draftSettings.pulse_stage2_min_real_sol ?? 35),
+                        pulse_stage2_min_curve_pct: Number(draftSettings.pulse_stage2_min_curve_pct ?? 25),
+                        pulse_stage2_max_curve_pct: Number(draftSettings.pulse_stage2_max_curve_pct ?? 65),
+                        pulse_stage2_min_real_sol: Number(draftSettings.pulse_stage2_min_real_sol ?? 15),
                         pulse_stage3_min_liquidity_usd: Number(draftSettings.pulse_stage3_min_liquidity_usd ?? 20000),
                         pulse_stage3_require_pullback: Boolean(draftSettings.pulse_stage3_require_pullback),
                         pulse_stage3_pullback_pct: Number(draftSettings.pulse_stage3_pullback_pct ?? 10),
@@ -3513,6 +3514,7 @@ export function PythonSniperView() {
                         pulse_min_buys_m5: Number(draftSettings.pulse_min_buys_m5 ?? 15),
                         pulse_min_buy_sell_ratio_m5: Number(draftSettings.pulse_min_buy_sell_ratio_m5 ?? 1.15),
                         pulse_min_unique_traders_5m: Number(draftSettings.pulse_min_unique_traders_5m ?? 12),
+                        pulse_max_price_change_m5_pct: Number(draftSettings.pulse_max_price_change_m5_pct ?? 150),
                         pulse_rugcheck_max_score: Number(draftSettings.pulse_rugcheck_max_score ?? 45),
                         pulse_strict_rugcheck: Boolean(draftSettings.pulse_strict_rugcheck),
                         pulse_conviction_sizing: Boolean(draftSettings.pulse_conviction_sizing),
@@ -3622,7 +3624,7 @@ export function PythonSniperView() {
                   type="number"
                   step="0.5"
                   min={0}
-                  value={draftSettings.pulse_min_age_minutes ?? 1.5}
+                  value={draftSettings.pulse_min_age_minutes ?? 0.5}
                   onChange={(e) => {
                     setDraftSettings({ ...draftSettings, pulse_min_age_minutes: parseFloat(e.target.value || '0') || 0 });
                     markSettingsDirty(true);
@@ -3651,9 +3653,9 @@ export function PythonSniperView() {
                   step="1"
                   min={10}
                   max={99}
-                  value={draftSettings.pulse_stage2_min_curve_pct ?? 50}
+                  value={draftSettings.pulse_stage2_min_curve_pct ?? 25}
                   onChange={(e) => {
-                    setDraftSettings({ ...draftSettings, pulse_stage2_min_curve_pct: parseFloat(e.target.value || '50') || 50 });
+                    setDraftSettings({ ...draftSettings, pulse_stage2_min_curve_pct: parseFloat(e.target.value || '25') || 25 });
                     markSettingsDirty(true);
                   }}
                   className="w-full px-2.5 py-1.5 rounded-lg font-mono bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700"
@@ -3666,9 +3668,9 @@ export function PythonSniperView() {
                   step="1"
                   min={20}
                   max={100}
-                  value={draftSettings.pulse_stage2_max_curve_pct ?? 86}
+                  value={draftSettings.pulse_stage2_max_curve_pct ?? 65}
                   onChange={(e) => {
-                    setDraftSettings({ ...draftSettings, pulse_stage2_max_curve_pct: parseFloat(e.target.value || '86') || 86 });
+                    setDraftSettings({ ...draftSettings, pulse_stage2_max_curve_pct: parseFloat(e.target.value || '65') || 65 });
                     markSettingsDirty(true);
                   }}
                   className="w-full px-2.5 py-1.5 rounded-lg font-mono bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700"
@@ -3680,7 +3682,7 @@ export function PythonSniperView() {
                   type="number"
                   step="1"
                   min={0}
-                  value={draftSettings.pulse_stage2_min_real_sol ?? 35}
+                  value={draftSettings.pulse_stage2_min_real_sol ?? 15}
                   onChange={(e) => {
                     setDraftSettings({ ...draftSettings, pulse_stage2_min_real_sol: parseFloat(e.target.value || '0') || 0 });
                     markSettingsDirty(true);
@@ -3740,6 +3742,23 @@ export function PythonSniperView() {
                   value={draftSettings.pulse_min_unique_traders_5m ?? 12}
                   onChange={(e) => {
                     setDraftSettings({ ...draftSettings, pulse_min_unique_traders_5m: parseInt(e.target.value || '12', 10) || 12 });
+                    markSettingsDirty(true);
+                  }}
+                  className="w-full px-2.5 py-1.5 rounded-lg font-mono bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700"
+                />
+              </div>
+              <div>
+                <label className="block text-[10px] text-slate-500 mb-1" title="Blocks buying already-spiked candles above this 5m % gain (0 = off)">
+                  Max 5m Pump %
+                </label>
+                <input
+                  type="number"
+                  step="10"
+                  min={0}
+                  max={1000}
+                  value={draftSettings.pulse_max_price_change_m5_pct ?? 150}
+                  onChange={(e) => {
+                    setDraftSettings({ ...draftSettings, pulse_max_price_change_m5_pct: parseFloat(e.target.value || '0') || 0 });
                     markSettingsDirty(true);
                   }}
                   className="w-full px-2.5 py-1.5 rounded-lg font-mono bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700"
@@ -3838,9 +3857,10 @@ export function PythonSniperView() {
               {pulseLastScanAt ? ` · Last scan: ${new Date(pulseLastScanAt).toLocaleTimeString()}` : ''}
             </span>
             <span>
-              Stage 2 Age {Number(draftSettings.pulse_min_age_minutes ?? 1.5)}m–
+              Stage 2 Age {Number(draftSettings.pulse_min_age_minutes ?? 0.5)}m–
               {Number(draftSettings.pulse_max_age_minutes ?? 120) > 0 ? `${Number(draftSettings.pulse_max_age_minutes ?? 120)}m` : 'any'} ·
-              Curve {Number(draftSettings.pulse_stage2_min_curve_pct ?? 50)}–{Number(draftSettings.pulse_stage2_max_curve_pct ?? 86)}% ·
+              Curve {Number(draftSettings.pulse_stage2_min_curve_pct ?? 25)}–{Number(draftSettings.pulse_stage2_max_curve_pct ?? 65)}% ·
+              Max 5m +{Number(draftSettings.pulse_max_price_change_m5_pct ?? 150)}% ·
               AMM Liq &ge; ${Number(draftSettings.pulse_stage3_min_liquidity_usd ?? 20000).toLocaleString()} ·
               RugCheck &le; {Number(draftSettings.pulse_rugcheck_max_score ?? 45)}
             </span>

@@ -3861,23 +3861,25 @@ test('v1.45.5: Pulse optimal defaults, independent RugCheck/conviction controls,
     assert.equal(pulseReset.ok, true);
     const pr = pulseReset.settings as Record<string, any>;
     assert.equal(pr.smart_money_scan_mode, 'pulse_only');
+    assert.equal(pr.pulse_stage, 'stage2');
     assert.equal(pr.pulse_trade_size_usd, 2);
     assert.equal(pr.pulse_take_profit_pct, 30);
     assert.equal(pr.pulse_stop_loss_pct, 18);
     assert.equal(pr.pulse_trailing_stop_pct, 8);
     assert.equal(pr.pulse_max_hold_minutes, 45);
     assert.equal(pr.pulse_refresh_interval_sec, 5);
-    assert.equal(pr.pulse_min_age_minutes, 1.5);
+    assert.equal(pr.pulse_min_age_minutes, 0.5);
     assert.equal(pr.pulse_max_age_minutes, 120);
-    assert.equal(pr.pulse_stage2_min_curve_pct, 50);
-    assert.equal(pr.pulse_stage2_max_curve_pct, 86);
-    assert.equal(pr.pulse_stage2_min_real_sol, 35);
+    assert.equal(pr.pulse_stage2_min_curve_pct, 25);
+    assert.equal(pr.pulse_stage2_max_curve_pct, 65);
+    assert.equal(pr.pulse_stage2_min_real_sol, 15);
     assert.equal(pr.pulse_stage3_min_liquidity_usd, 20000);
     assert.equal(pr.pulse_stage3_require_pullback, false);
     assert.equal(pr.pulse_stage3_pullback_pct, 10);
     assert.equal(pr.pulse_min_buys_m5, 15);
     assert.equal(pr.pulse_min_buy_sell_ratio_m5, 1.15);
     assert.equal(pr.pulse_min_unique_traders_5m, 12);
+    assert.equal(pr.pulse_max_price_change_m5_pct, 150);
     assert.equal(pr.pulse_rugcheck_max_score, 45);
     assert.equal(pr.pulse_strict_rugcheck, false);
     assert.equal(pr.pulse_conviction_sizing, false);
@@ -3888,8 +3890,9 @@ test('v1.45.5: Pulse optimal defaults, independent RugCheck/conviction controls,
     assert.equal(afterSniperReset.trade_size_usd, 5);
     assert.equal(afterSniperReset.pulse_trade_size_usd, 4.5);
 
-    // Restore Pulse defaults for signal discovery checks
+    // Restore Pulse defaults then enable 'both' for Stage 3 signal discovery checks
     mgr.resetSettingsToDefault('pulse');
+    mgr.updateSettings({ pulse_stage: 'both' });
 
     // 2. Precheck sync: missing RugCheck with strict=true -> PENDING, strict=false -> AUTO_BUY; high dev hold -> SKIPPED
     const mintMissingRc = 'MintPulseNoReport111111111111111111111111111';
@@ -4043,8 +4046,8 @@ test('v1.45.5: Pulse optimal defaults, independent RugCheck/conviction controls,
       'bot._rpc_top_holders = lambda *a, **k: (18.0, 4.0)',
       'bot._rpc_owner_token_pct = lambda *a, **k: 0.0',
       'bot._fetch_rugcheck_report = lambda m: None',
-      'cfg_open = {**bot.DEFAULT_CFG, "smart_money_scan_mode": "pulse_only", "pulse_strict_rugcheck": False}',
-      'cfg_strict = {**bot.DEFAULT_CFG, "smart_money_scan_mode": "pulse_only", "pulse_strict_rugcheck": True}',
+      'cfg_open = {**bot.DEFAULT_CFG, "smart_money_scan_mode": "pulse_only", "pulse_stage": "both", "pulse_strict_rugcheck": False}',
+      'cfg_strict = {**bot.DEFAULT_CFG, "smart_money_scan_mode": "pulse_only", "pulse_stage": "both", "pulse_strict_rugcheck": True}',
       'ok_open, why_open = bot.hard_rug_check(m_no_rc, cfg_open, 180.0, pair=pair_rc)',
       'ok_strict, why_strict = bot.hard_rug_check(m_no_rc, cfg_strict, 180.0, pair=pair_rc)',
       'hist = bot._load_creator_history()',
@@ -4239,7 +4242,7 @@ test('v1.45.6: Pulse forwards rcReport & Stage 2 WS open_prices, bot.py screens 
       'bot._evaluate_streak_throttle = lambda a, c: {"action": "ok", "size_mult": 1.0}',
       'bot.get_sol_price_usd = lambda *a, **k: (150.0, time.time())',
       'bot.fetch_candidate_mints = lambda c: [m1, m2, m3, m4]',
-      'cfg_fast = {**bot.CONFIG, "mode": "paper", "smart_money_scan_mode": "pulse_only", "max_open_positions": 3, "pulse_trade_size_usd": 2.0, "narrative_cap_enabled": True, "max_same_narrative_positions": 1, "parallel_rug_screen_enabled": True}',
+      'cfg_fast = {**bot.CONFIG, "mode": "paper", "smart_money_scan_mode": "pulse_only", "pulse_stage": "both", "pulse_stage2_max_curve_pct": 86.0, "max_open_positions": 3, "pulse_trade_size_usd": 2.0, "narrative_cap_enabled": True, "max_same_narrative_positions": 1, "parallel_rug_screen_enabled": True}',
       'acct = bot.TradingAccount(cfg_fast, mode="paper")',
       't0 = time.time()',
       'bot.scan_and_buy(acct, cfg_fast)',
@@ -4656,7 +4659,7 @@ test('v1.45.9: Level 1 Token-2022/UNKNOWN mandatory security & Level 2 7-factor 
       'bot._check_sell_route = lambda *a, **k: (True, "ok")',
       'bot.get_json = lambda *a, **k: None',
       'bot._ORIG_GET_JSON = bot.get_json',
-      'cfg_pulse = {**bot.CONFIG, "mode": "paper", "smart_money_scan_mode": "pulse_only", "pulse_strict_rugcheck": False, "pulse_trade_size_usd": 2.0, "pulse_conviction_sizing": False}',
+      'cfg_pulse = {**bot.CONFIG, "mode": "paper", "smart_money_scan_mode": "pulse_only", "pulse_stage": "both", "pulse_strict_rugcheck": False, "pulse_trade_size_usd": 2.0, "pulse_conviction_sizing": False}',
       'pair_unk = {"baseToken": {"address": m_unk, "symbol": "UNK"}, "dexId": "pumpswap", "priceUsd": "0.001", "liquidity": {"usd": 30000}, "txns": {"m5": {"buys": 30, "sells": 5}}, "_pulse_signal": {"mint": m_unk, "stage": "stage3", "riskScore": 5}}',
       'ok_unk, why_unk = bot.hard_rug_check(m_unk, cfg_pulse, 180.0, pair=pair_unk)',
       'unk_transient = bot._is_transient_rug_error(why_unk)',
@@ -4896,6 +4899,172 @@ test('v1.45.10: blocks 2B-supply false Stage 2 curves and Holders(3) ghost coins
     assert.equal(pyOut.r_early, null);
     assert.equal(pyOut.r_popped, null);
   } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('v1.45.11: Early Stage 2 Pulse defaults (25-65% curve, >=15 SOL, 0.5m age), +150% 5m spike cap, and early-curve priority ranking', async () => {
+  const { PumpPortalWsProvider } = await import('../providers/pumpportal.ts');
+  const pp = new PumpPortalWsProvider();
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sniper-v14511-'));
+  try {
+    const mgr = new SniperManager({ baseDir: tmpDir, startTimers: false });
+    const defs = mgr.getStatus().settings as Record<string, any>;
+    assert.equal(defs.pulse_stage, 'stage2');
+    assert.equal(defs.pulse_stage2_min_curve_pct, 25);
+    assert.equal(defs.pulse_stage2_max_curve_pct, 65);
+    assert.equal(defs.pulse_stage2_min_real_sol, 15);
+    assert.equal(defs.pulse_min_age_minutes, 0.5);
+    assert.equal(defs.pulse_max_price_change_m5_pct, 150);
+
+    const nowMs = Date.now();
+    const earlyMint = 'EarlyStage2PulseMint1111111111111111111pump';
+    const lateMint = 'Late83PctCurveMint222222222222222222222pump';
+    const spikedMint = 'OverPumped5mSpikeMint3333333333333333333pump';
+
+    (mgr as any).solPriceUsd = 70;
+    (mgr as any).fetchJsonWithTimeout = async (url: string) => {
+      if (url.includes('frontend-api-v3.pump.fun/coins?offset=0')) {
+        return [
+          {
+            mint: earlyMint,
+            symbol: 'EARLY',
+            name: 'Early Curve',
+            created_timestamp: nowMs - 45_000,
+            total_supply: 1_000_000_000_000_000,
+            usd_market_cap: 7800,
+            virtual_sol_reserves: 53_800_000_000, // ~23.8 real SOL => ~28% curve
+            virtual_token_reserves: 793_000_000_000_000, // 28% sold
+            creator: 'DevEarly11111111111111111111111111111111111',
+          },
+          {
+            mint: lateMint,
+            symbol: 'LATE83',
+            name: 'Late Expensive',
+            created_timestamp: nowMs - 180_000,
+            total_supply: 1_000_000_000_000_000,
+            usd_market_cap: 28000,
+            virtual_sol_reserves: 100_500_000_000, // ~70.5 real SOL => ~83% curve
+            virtual_token_reserves: 332_000_000_000_000,
+            creator: 'DevLate111111111111111111111111111111111111',
+          },
+          {
+            mint: spikedMint,
+            symbol: 'SPIKED',
+            name: 'Already Pumped',
+            created_timestamp: nowMs - 90_000,
+            total_supply: 1_000_000_000_000_000,
+            usd_market_cap: 9200,
+            virtual_sol_reserves: 58_000_000_000, // ~28 real SOL => ~33% curve
+            virtual_token_reserves: 753_000_000_000_000,
+            creator: 'DevSpike11111111111111111111111111111111111',
+          },
+        ];
+      }
+      if (url.includes('frontend-api-v3.pump.fun/coins?offset=50')) return [];
+      if (url.includes('geckoterminal')) return { data: [] };
+      if (url.includes('dexscreener.com/tokens/v1/solana/')) {
+        return [
+          {
+            baseToken: { address: earlyMint, symbol: 'EARLY', name: 'Early Curve' },
+            dexId: 'pumpfun',
+            pairAddress: 'PairEarly111',
+            pairCreatedAt: nowMs - 45_000,
+            priceUsd: '0.0000078',
+            liquidity: { usd: 6200 },
+            volume: { m5: 4200 },
+            priceChange: { m5: 48 },
+            txns: { m5: { buys: 32, sells: 10 } },
+          },
+          {
+            baseToken: { address: lateMint, symbol: 'LATE83', name: 'Late Expensive' },
+            dexId: 'pumpfun',
+            pairAddress: 'PairLate111',
+            pairCreatedAt: nowMs - 180_000,
+            priceUsd: '0.0000280',
+            liquidity: { usd: 14500 },
+            volume: { m5: 9000 },
+            priceChange: { m5: 40 },
+            txns: { m5: { buys: 45, sells: 12 } },
+          },
+          {
+            baseToken: { address: spikedMint, symbol: 'SPIKED', name: 'Already Pumped' },
+            dexId: 'pumpfun',
+            pairAddress: 'PairSpike111',
+            pairCreatedAt: nowMs - 90_000,
+            priceUsd: '0.0000092',
+            liquidity: { usd: 6800 },
+            volume: { m5: 5500 },
+            priceChange: { m5: 240 },
+            txns: { m5: { buys: 40, sells: 8 } },
+          },
+        ];
+      }
+      if (url.includes('rugcheck.xyz')) {
+        return {
+          score_normalised: 6,
+          risks: [],
+          insiderNetworks: [],
+          markets: [{ pubkey: 'PairEarly111', marketType: 'pump_fun' }],
+          topHolders: [
+            { address: 'PairEarly111', owner: 'PairEarly111', pct: 72.0 },
+            { address: 'H1', owner: 'O1', pct: 3.1 },
+            { address: 'H2', owner: 'O2', pct: 2.8 },
+            { address: 'H3', owner: 'O3', pct: 2.5 },
+            { address: 'H4', owner: 'O4', pct: 2.2 },
+            { address: 'H5', owner: 'O5', pct: 2.0 },
+            { address: 'H6', owner: 'O6', pct: 1.8 },
+          ],
+        };
+      }
+      return null;
+    };
+
+    const disc = await mgr.discoverPulseSignals({ force: true });
+    const sigEarly = disc.signals.find((s) => s.mint === earlyMint);
+    const sigLate = disc.signals.find((s) => s.mint === lateMint);
+    const sigSpiked = disc.signals.find((s) => s.mint === spikedMint);
+
+    assert.equal(sigEarly?.status, 'AUTO_BUY', `Expected 28% curve / 0.75m age / +48% 5m EARLY token to AUTO_BUY, got ${JSON.stringify(sigEarly)}`);
+    assert.notEqual(sigLate?.status, 'AUTO_BUY', 'Expected 83% expensive curve NOT to AUTO_BUY under early 25-65% Stage 2 window');
+    assert.notEqual(sigSpiked?.status, 'AUTO_BUY', 'Expected +240% 5m spiked token NOT to AUTO_BUY under +150% pump cap');
+
+    // Python bot.py: early Stage 2 (32%) outranks late Stage 2 (62%) & Stage 3 in 'both' mode, and passes_filters blocks >150% 5m pump
+    const pyScript = [
+      'import sys, types, json, time',
+      'req = types.ModuleType("requests")',
+      'req.Session = lambda: None',
+      'sys.modules["requests"] = req',
+      'sys.path.insert(0, "sniper")',
+      'import bot',
+      'now_ms = int(time.time() * 1000)',
+      'cfg_early = {**bot.CONFIG, "mode": "paper", "smart_money_scan_mode": "pulse_only"}',
+      'cfg_both = {**cfg_early, "pulse_stage": "both"}',
+      'p_early = {"baseToken": {"address": "E1", "symbol": "E1"}, "dexId": "pumpfun", "priceUsd": "0.000008", "pairCreatedAt": now_ms - 60_000, "liquidity": {"usd": 6500}, "volume": {"m5": 4000}, "priceChange": {"m5": 45}, "txns": {"m5": {"buys": 30, "sells": 8}}, "_pumpportal": {"curve_pct": 32.0, "real_sol": 24.0, "migrated": False, "unique_traders_5m": 18}, "_pulse_signal": {"mint": "E1", "stage": "stage2", "curvePct": 32.0, "riskScore": 6}}',
+      'p_late = {"baseToken": {"address": "L1", "symbol": "L1"}, "dexId": "pumpfun", "priceUsd": "0.000018", "pairCreatedAt": now_ms - 180_000, "liquidity": {"usd": 12000}, "volume": {"m5": 5000}, "priceChange": {"m5": 45}, "txns": {"m5": {"buys": 30, "sells": 8}}, "_pumpportal": {"curve_pct": 62.0, "real_sol": 52.0, "migrated": False, "unique_traders_5m": 18}, "_pulse_signal": {"mint": "L1", "stage": "stage2", "curvePct": 62.0, "riskScore": 6}}',
+      'p_s3 = {"baseToken": {"address": "S3", "symbol": "S3"}, "dexId": "pumpswap", "priceUsd": "0.000025", "pairCreatedAt": now_ms - 240_000, "liquidity": {"usd": 25000}, "volume": {"m5": 9000}, "priceChange": {"m5": 35}, "txns": {"m5": {"buys": 35, "sells": 10}}, "_pumpportal": {"curve_pct": 100.0, "real_sol": 85.0, "migrated": True, "unique_traders_5m": 22}, "_pulse_signal": {"mint": "S3", "stage": "stage3", "curvePct": 100.0, "riskScore": 6}}',
+      'p_spike = {"baseToken": {"address": "SP", "symbol": "SP"}, "dexId": "pumpfun", "priceUsd": "0.000010", "pairCreatedAt": now_ms - 60_000, "liquidity": {"usd": 6500}, "volume": {"m5": 4000}, "priceChange": {"m5": 220}, "txns": {"m5": {"buys": 30, "sells": 8}}, "_pumpportal": {"curve_pct": 35.0, "real_sol": 26.0, "migrated": False, "unique_traders_5m": 18}, "_pulse_signal": {"mint": "SP", "stage": "stage2", "curvePct": 35.0, "riskScore": 6}}',
+      'ok_e, r_e, _ = bot.passes_filters(p_early, cfg_early)',
+      'ok_sp, r_sp, _ = bot.passes_filters(p_spike, cfg_early)',
+      'sc_e = bot.score_candidate(p_early, cfg_both, now_ms)',
+      'sc_l = bot.score_candidate(p_late, cfg_both, now_ms)',
+      'sc_s3 = bot.score_candidate(p_s3, cfg_both, now_ms)',
+      'print(json.dumps({"def_stage": bot.CONFIG["pulse_stage"], "def_cmin": bot.CONFIG["pulse_stage2_min_curve_pct"], "def_cmax": bot.CONFIG["pulse_stage2_max_curve_pct"], "def_pump": bot.CONFIG["pulse_max_price_change_m5_pct"], "ok_e": ok_e, "r_e": r_e, "ok_sp": ok_sp, "r_sp": r_sp, "sc_e": sc_e, "sc_l": sc_l, "sc_s3": sc_s3}))',
+    ].join('\n');
+
+    const rawPy = execFileSync('python3', ['-c', pyScript], { encoding: 'utf-8' });
+    const pyOut = JSON.parse(rawPy.trim().split('\n').pop() || '{}');
+    assert.equal(pyOut.def_stage, 'stage2');
+    assert.equal(pyOut.def_cmin, 25);
+    assert.equal(pyOut.def_cmax, 65);
+    assert.equal(pyOut.def_pump, 150);
+    assert.equal(pyOut.ok_e, true, `Expected early candidate to pass filters, got ${pyOut.r_e}`);
+    assert.equal(pyOut.ok_sp, false, 'Expected +220% 5m pump candidate to fail passes_filters');
+    assert.match(pyOut.r_sp, /already pumped/i);
+    assert.ok(pyOut.sc_e > pyOut.sc_l, `Expected 32% curve score (${pyOut.sc_e}) > 62% curve score (${pyOut.sc_l})`);
+    assert.ok(pyOut.sc_e > pyOut.sc_s3, `Expected early Stage 2 score (${pyOut.sc_e}) > Stage 3 (${pyOut.sc_s3})`);
+  } finally {
+    pp.stop();
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });

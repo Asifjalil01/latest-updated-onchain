@@ -2,6 +2,22 @@
 
 All notable changes to **Solana Spot Bot** are documented in this file.
 
+## v1.45.11 — Early Stage 2 Pulse Entries, Over-Extended 5m Pump Cap & Early-Curve Ranking
+
+**Risk Warning: Trading can lose all of your money.**
+
+### Fixed & Improved
+- **Shifted Pulse Strategy to Early Low-Price Bonding-Curve Entries (`sniper/bot.py`, `server/sniperManager.ts`, `sniper/settings.json`, `PythonSniperView.tsx`)**:
+  - Updated default Pulse strategy from `both` (`50–86%` curve / `35 SOL` / `1.5m` min age) to **`stage2` (`25–65%` curve, `>= 15 SOL` real bonding-curve liquidity, `0.5m` min age)** so the bot captures momentum early at lower entry prices and takes profit before late-stage `80%+` curves or expensive migrated pools dump.
+  - Lowered WebSocket and Pump.fun pre-filter discovery floors (`Math.max(10, minCurve - 15)` / `Math.max(5, minRealSol * 0.5)`) so `25–35%` curve coins are never filtered out before scoring.
+- **Blocked Over-Extended +150% 5m Candle Chasing (`sniper/bot.py`, `server/sniperManager.ts`, `PythonSniperView.tsx`)**:
+  - Added `pulse_max_price_change_m5_pct` (`150%` default) across `discoverPulseSignals()`, `passes_filters()`, and the Pulse Settings panel (**Max 5m Pump %**) so coins that have already vertical-spiked (`> +150%` in 5m) are held out rather than bought right before developer/early-buyer profit-taking.
+- **Early-Curve Priority Ranking (`sniper/bot.py`)**:
+  - Updated `score_candidate()` so lower bonding-curve Stage 2 coins (`25–45%`) earn up to `+55` ranking priority over late `65%+` curves and Stage 3 AMM migrations when `pulse_stage = "both"` is selected.
+- **Changelog & Version Tracking**: Updated version to `1.45.11` in `package.json` and documented all changes in `CHANGELOG.md`.
+
+---
+
 ## v1.45.10 — Ghost-Holder Block, Accurate 2B/Mayhem Bonding Curve Progress & Pulse Dead-Stall Exit
 
 **Risk Warning: Trading can lose all of your money.**

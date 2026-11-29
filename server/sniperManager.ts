@@ -956,7 +956,7 @@ export class SniperManager {
       alpha_signal_refresh_interval_sec: 10,
       alpha_signal_max_risk_score: 45,
       alpha_signal_min_real_sol: 1.5,
-      pulse_stage: 'both',
+      pulse_stage: 'stage2',
       pulse_auto_find: true,
       pulse_auto_buy: true,
       pulse_trade_size_usd: 2.0,
@@ -968,11 +968,11 @@ export class SniperManager {
       pulse_min_non_pool_holders: 6,
       pulse_jito_tip_sol: 0.0005,
       pulse_refresh_interval_sec: 5,
-      pulse_min_age_minutes: 1.5,
+      pulse_min_age_minutes: 0.5,
       pulse_max_age_minutes: 120.0,
-      pulse_stage2_min_curve_pct: 50.0,
-      pulse_stage2_max_curve_pct: 86.0,
-      pulse_stage2_min_real_sol: 35.0,
+      pulse_stage2_min_curve_pct: 25.0,
+      pulse_stage2_max_curve_pct: 65.0,
+      pulse_stage2_min_real_sol: 15.0,
       pulse_stage3_min_liquidity_usd: 20000.0,
       pulse_stage3_require_pullback: false,
       pulse_stage3_pullback_pct: 10.0,
@@ -980,6 +980,7 @@ export class SniperManager {
       pulse_min_buys_m5: 15,
       pulse_min_buy_sell_ratio_m5: 1.15,
       pulse_min_unique_traders_5m: 12,
+      pulse_max_price_change_m5_pct: 150.0,
       pulse_rugcheck_max_score: 45.0,
       pulse_strict_rugcheck: false,
       pulse_conviction_sizing: false,
@@ -2605,18 +2606,19 @@ export class SniperManager {
         pp.start();
       }
 
-      const stagePref = String(settings.pulse_stage || 'both').trim().toLowerCase();
+      const stagePref = String(settings.pulse_stage || 'stage2').trim().toLowerCase();
       const wantStage2 = stagePref !== 'stage3';
       const wantStage3 = stagePref !== 'stage2';
       const autoBuy = settings.pulse_auto_buy !== false;
-      const minCurvePct = Math.max(10, Math.min(99, Number(settings.pulse_stage2_min_curve_pct ?? 50) || 50));
-      const maxCurvePct = Math.max(minCurvePct, Math.min(100, Number(settings.pulse_stage2_max_curve_pct ?? 86) || 86));
-      const minRealSol = Math.max(0, Number(settings.pulse_stage2_min_real_sol ?? 35) || 0);
+      const minCurvePct = Math.max(10, Math.min(99, Number(settings.pulse_stage2_min_curve_pct ?? 25) || 25));
+      const maxCurvePct = Math.max(minCurvePct, Math.min(100, Number(settings.pulse_stage2_max_curve_pct ?? 65) || 65));
+      const minRealSol = Math.max(0, Number(settings.pulse_stage2_min_real_sol ?? 15) || 0);
       const minStage3Liq = Math.max(1_000, Number(settings.pulse_stage3_min_liquidity_usd ?? 20_000) || 20_000);
       const requirePullback = Boolean(settings.pulse_stage3_require_pullback);
       const pullbackPct = Math.max(1, Math.min(60, Number(settings.pulse_stage3_pullback_pct ?? 10) || 10));
       const minBuys = Math.max(1, Number(settings.pulse_min_buys_m5 ?? 15) || 15);
       const minRatio = Math.max(0.5, Number(settings.pulse_min_buy_sell_ratio_m5 ?? 1.15) || 1.15);
+      const maxPulsePump5m = Math.max(0, Number(settings.pulse_max_price_change_m5_pct ?? 150) || 0);
       const maxRcScore = Math.max(10, Math.min(100, Number(settings.pulse_rugcheck_max_score ?? 45) || 45));
       const pulseStrictRc = Boolean(settings.pulse_strict_rugcheck);
       const solPx = this.solPriceUsd && this.solPriceUsd > 0 ? this.solPriceUsd : 150;
@@ -2675,8 +2677,10 @@ export class SniperManager {
           const creatorSold = Boolean(ppInfo.creator_sold);
 
           if (!isMigrated && wantStage2) {
-            if (curvePct < Math.max(25, minCurvePct - 15) && realSol < Math.max(15, minRealSol * 0.5)) continue;
+            if (curvePct < Math.max(10, minCurvePct - 15) && realSol < Math.max(5, minRealSol * 0.5)) continue;
             if (!this.manualPulseBuys.has(mint) && !this.isWithinPulseAgeWindow(p, settings, now)) continue;
+            const chg5mWs = Number(p?.priceChange?.m5 || 0);
+            const pumpOkWs = maxPulsePump5m <= 0 || chg5mWs <= maxPulsePump5m;
             const riskScore = this.computeAlphaRiskScore({
               realSol,
               liquidityUsd: liqUsd,
@@ -2689,7 +2693,7 @@ export class SniperManager {
             });
             const inCurveBand = curvePct >= minCurvePct && curvePct <= maxCurvePct && realSol >= minRealSol;
             const flowOk = buys >= minBuys && buys >= sells * minRatio;
-            const qualifies = !creatorSold && inCurveBand && flowOk && riskScore <= Math.max(50, maxRcScore);
+            const qualifies = !creatorSold && inCurveBand && flowOk && pumpOkWs && riskScore <= Math.max(50, maxRcScore);
             const pendingReason = creatorSold
               ? 'Creator sold'
               : curvePct < minCurvePct
@@ -2702,9 +2706,11 @@ export class SniperManager {
                       ? `${buys}B < ${minBuys} buys`
                       : buys < sells * minRatio
                         ? `${buys}B/${sells}S < ${minRatio}x`
-                        : !qualifies
-                          ? `Risk ${riskScore}`
-                          : undefined;
+                        : !pumpOkWs
+                          ? `Pumped +${chg5mWs.toFixed(0)}% > +${maxPulsePump5m}%`
+                          : !qualifies
+                            ? `Risk ${riskScore}`
+                            : undefined;
             seenMints.add(mint);
             staged.push({
               mint,
@@ -2869,7 +2875,7 @@ export class SniperManager {
             tokenCurvePct = Math.min(100, Math.max(0, ((baseVTok - vTok) / baseRealTok) * 100));
           }
           const curvePct = tokenCurvePct !== null ? Math.min(solCurvePct, tokenCurvePct) : solCurvePct;
-          if (curvePct < Math.max(30, minCurvePct - 15) || curvePct > 99.5) continue;
+          if (curvePct < Math.max(10, minCurvePct - 15) || curvePct > 99.5) continue;
           const livePriceUsd =
             solPx > 0 && vSol > 0 && vTok > 0
               ? (vSol / vTok) * solPx
@@ -2982,7 +2988,8 @@ export class SniperManager {
           const inCurveBand =
             meta.curvePct >= minCurvePct && meta.curvePct <= maxCurvePct && meta.realSol >= minRealSol;
           const flowOk = buys >= minBuys && buys >= sells * minRatio;
-          const qualifies = inCurveBand && flowOk && riskScore <= Math.max(50, maxRcScore);
+          const pumpOk = maxPulsePump5m <= 0 || chg5m <= maxPulsePump5m;
+          const qualifies = inCurveBand && flowOk && pumpOk && riskScore <= Math.max(50, maxRcScore);
           const pendingReason = meta.curvePct < minCurvePct
             ? `Curve ${Number(meta.curvePct.toFixed(1))}% < ${minCurvePct}%`
             : meta.curvePct > maxCurvePct
@@ -2993,9 +3000,11 @@ export class SniperManager {
                   ? `${buys}B < ${minBuys} buys`
                   : buys < sells * minRatio
                     ? `${buys}B/${sells}S < ${minRatio}x`
-                    : !qualifies
-                      ? `Risk ${riskScore}`
-                      : undefined;
+                    : !pumpOk
+                      ? `Pumped +${chg5m.toFixed(0)}% > +${maxPulsePump5m}%`
+                      : !qualifies
+                        ? `Risk ${riskScore}`
+                        : undefined;
           seenMints.add(mint);
           staged.push({
             mint,
@@ -3052,13 +3061,15 @@ export class SniperManager {
           const peakDipPct = prevPeak > 0 ? ((prevPeak - px) / prevPeak) * 100 : 0;
           const effDipPct = Math.max(peakDipPct, chg5m < 0 ? -chg5m : 0);
           const pullbackOk = !requirePullback || effDipPct >= Math.abs(pullbackPct);
+          const pumpOk3 = maxPulsePump5m <= 0 || chg5m <= maxPulsePump5m;
           const qualifies =
             liqUsd >= minStage3Liq &&
             buys >= minBuys &&
             buys >= sells * minRatio &&
             vol5m >= 1_000 &&
             riskScore <= Math.max(50, maxRcScore) &&
-            pullbackOk;
+            pullbackOk &&
+            pumpOk3;
           const pendingReason = liqUsd < minStage3Liq
             ? `Liq $${Math.round(liqUsd).toLocaleString()} < $${minStage3Liq.toLocaleString()}`
             : buys < minBuys
@@ -3069,9 +3080,11 @@ export class SniperManager {
                   ? `Vol $${Math.round(vol5m)} < $1k`
                   : !pullbackOk
                     ? `Wait -${pullbackPct}% dip (${effDipPct.toFixed(1)}%)`
-                    : !qualifies
-                      ? `Risk ${riskScore}`
-                      : undefined;
+                    : !pumpOk3
+                      ? `Pumped +${chg5m.toFixed(0)}% > +${maxPulsePump5m}%`
+                      : !qualifies
+                        ? `Risk ${riskScore}`
+                        : undefined;
           const dexLabel = String(pair?.dexId || 'amm');
           seenMints.add(mint);
           staged.push({
@@ -3945,6 +3958,7 @@ export class SniperManager {
         'pulse_min_buys_m5',
         'pulse_min_buy_sell_ratio_m5',
         'pulse_min_unique_traders_5m',
+        'pulse_max_price_change_m5_pct',
         'pulse_rugcheck_max_score',
         'pulse_strict_rugcheck',
         'pulse_conviction_sizing',

@@ -101,7 +101,7 @@ CONFIG = {
     "alpha_signal_max_risk_score": 45,
     "alpha_signal_min_real_sol": 1.5,
     # Photon / Axiom / GMGN Pulse (Stage 2 & Stage 3) independent settings
-    "pulse_stage": "both",
+    "pulse_stage": "stage2",
     "pulse_auto_find": True,
     "pulse_auto_buy": True,
     "pulse_trade_size_usd": 2.0,
@@ -114,11 +114,11 @@ CONFIG = {
     "stall_exit_minutes": 0,
     "pulse_jito_tip_sol": 0.0005,
     "pulse_refresh_interval_sec": 5,
-    "pulse_min_age_minutes": 1.5,
+    "pulse_min_age_minutes": 0.5,
     "pulse_max_age_minutes": 120.0,
-    "pulse_stage2_min_curve_pct": 50.0,
-    "pulse_stage2_max_curve_pct": 86.0,
-    "pulse_stage2_min_real_sol": 35.0,
+    "pulse_stage2_min_curve_pct": 25.0,
+    "pulse_stage2_max_curve_pct": 65.0,
+    "pulse_stage2_min_real_sol": 15.0,
     "pulse_stage3_min_liquidity_usd": 20000.0,
     "pulse_stage3_require_pullback": False,
     "pulse_stage3_pullback_pct": 10.0,
@@ -126,6 +126,7 @@ CONFIG = {
     "pulse_min_buys_m5": 15,
     "pulse_min_buy_sell_ratio_m5": 1.15,
     "pulse_min_unique_traders_5m": 12,
+    "pulse_max_price_change_m5_pct": 150.0,
     "pulse_rugcheck_max_score": 45.0,
     "pulse_strict_rugcheck": False,
     "pulse_conviction_sizing": False,
@@ -1375,7 +1376,7 @@ def passes_filters(pair, cfg, now_ms=None, source=None):
         if not is_manual_pulse:
             dex_pulse_low = str(pair.get("dexId") or "").strip().lower()
             is_pulse_curve = dex_pulse_low in ("pumpfun", "pump")
-            p_min_m = max(0.0, float(cfg.get("pulse_min_age_minutes", 1.5) or 0.0))
+            p_min_m = max(0.0, float(cfg.get("pulse_min_age_minutes", 0.5) or 0.0))
             p_max_m = max(0.0, float(cfg.get("pulse_max_age_minutes", 120.0) or 0.0))
             # Stage 3 graduated pools already survived Stage 1-2; DexScreener resets pairCreatedAt on migration
             if is_pulse_curve and p_min_m > 0.0 and age_s < p_min_m * 60.0:
@@ -1469,9 +1470,9 @@ def passes_filters(pair, cfg, now_ms=None, source=None):
                     curve_pct = _f(pulse_sig.get("curvePct"))
                 if curve_pct is None and real_sol is not None:
                     curve_pct = min(100.0, max(0.0, (real_sol / 85.0) * 100.0))
-                p_cmin = float(cfg.get("pulse_stage2_min_curve_pct", 50.0) or 50.0)
-                p_cmax = float(cfg.get("pulse_stage2_max_curve_pct", 86.0) or 86.0)
-                p_rsol = float(cfg.get("pulse_stage2_min_real_sol", 35.0) or 0.0)
+                p_cmin = float(cfg.get("pulse_stage2_min_curve_pct", 25.0) or 25.0)
+                p_cmax = float(cfg.get("pulse_stage2_max_curve_pct", 65.0) or 65.0)
+                p_rsol = float(cfg.get("pulse_stage2_min_real_sol", 15.0) or 0.0)
                 if curve_pct is not None and (curve_pct < p_cmin or curve_pct > p_cmax):
                     return False, "pulse stage2 curve", f"curve {curve_pct:.1f}% not in {p_cmin:g}-{p_cmax:g}%"
                 if real_sol is not None and p_rsol > 0 and real_sol < p_rsol:
@@ -1579,7 +1580,11 @@ def passes_filters(pair, cfg, now_ms=None, source=None):
         if pp_spike is not None and pp_spike > max_spike:
             return False, "top wick spike", f"+{pp_spike:.1f}% 15s spike > +{max_spike:g}% cap"
 
-    if not is_pulse and opt_on(cfg, "max_price_change_m5_pct", True):
+    if is_pulse and not is_manual_pulse:
+        max_p_m5 = float(cfg.get("pulse_max_price_change_m5_pct", 150.0) or 0.0)
+        if m5c is not None and max_p_m5 > 0.0 and m5c > max_p_m5:
+            return False, "pulse already pumped", f"+{m5c:.0f}% > +{max_p_m5:g}% 5m cap"
+    elif not is_pulse and opt_on(cfg, "max_price_change_m5_pct", True):
         max_m5c = float(cfg.get("max_price_change_m5_pct", 300) or 0)
         if m5c is not None and max_m5c > 0 and m5c > max_m5c:
             return False, "already pumped", f"+{m5c:.0f}% in 5m"
@@ -1807,6 +1812,18 @@ def score_candidate(pair, cfg, now_ms=None):
         pl = pair.get("_pulse_signal") if isinstance(pair.get("_pulse_signal"), dict) else _get_pair_pulse_signal(pair, cfg)
         if pl:
             pulse_bonus = max(25.0, 130.0 - float(pl.get("riskScore") or 25.0))
+            p_stage = str(pl.get("stage") or ("stage2" if str(pair.get("dexId") or "").lower() in ("pumpfun", "pump") else "stage3")).lower()
+            if p_stage == "stage2":
+                c_pct = _f(pp.get("curve_pct"))
+                if c_pct is None:
+                    c_pct = _f(pl.get("curvePct"))
+                if c_pct is not None:
+                    c_min = float(cfg.get("pulse_stage2_min_curve_pct", 25.0) or 25.0)
+                    c_max = max(c_min + 1.0, float(cfg.get("pulse_stage2_max_curve_pct", 65.0) or 65.0))
+                    pos_in_band = max(0.0, min(1.0, (c_pct - c_min) / (c_max - c_min)))
+                    pulse_bonus += 55.0 - (pos_in_band * 40.0)
+            elif p_stage == "stage3" and str(cfg.get("pulse_stage") or "stage2").lower() == "both":
+                pulse_bonus -= 25.0
     l2_penalty = 0.0
     if opt_on(cfg, "level2_risk_scoring_enabled", True):
         l2 = pair.get("_level2_risk") if isinstance(pair.get("_level2_risk"), dict) else evaluate_level2_risk(pair, cfg, age_s=age_s)
@@ -5383,12 +5400,14 @@ def run(once=False):
         p_tp = float(CONFIG.get("pulse_take_profit_pct", 30.0) or 30.0)
         p_sl = float(CONFIG.get("pulse_stop_loss_pct", 18.0) or 18.0)
         p_tr = float(CONFIG.get("pulse_trailing_stop_pct", 8.0) or 8.0)
-        p_cmin = float(CONFIG.get("pulse_stage2_min_curve_pct", 50.0) or 50.0)
-        p_cmax = float(CONFIG.get("pulse_stage2_max_curve_pct", 86.0) or 86.0)
+        p_cmin = float(CONFIG.get("pulse_stage2_min_curve_pct", 25.0) or 25.0)
+        p_cmax = float(CONFIG.get("pulse_stage2_max_curve_pct", 65.0) or 65.0)
         p_s3 = float(CONFIG.get("pulse_stage3_min_liquidity_usd", 20000.0) or 20000.0)
+        p_pump = float(CONFIG.get("pulse_max_price_change_m5_pct", 150.0) or 0.0)
+        p_pump_txt = f"+{p_pump:g}%" if p_pump > 0 else "OFF"
         p_rc = float(CONFIG.get("pulse_rugcheck_max_score", 45.0) or 45.0)
         p_strict = bool(CONFIG.get("pulse_strict_rugcheck", False))
-        log(f"Pulse Rules: size=${p_sz:g} | TP +{p_tp:g}% / SL -{p_sl:g}% / Trail {p_tr:g}% | Stage2 curve {p_cmin:g}-{p_cmax:g}% | Stage3 liq>=${p_s3:.0f} | RugCheck<{p_rc:g} (strict={'ON' if p_strict else 'OFF'}) | {creator_banner}")
+        log(f"Pulse Rules: size=${p_sz:g} | TP +{p_tp:g}% / SL -{p_sl:g}% / Trail {p_tr:g}% | Stage2 curve {p_cmin:g}-{p_cmax:g}% | Max5mPump {p_pump_txt} | Stage3 liq>=${p_s3:.0f} | RugCheck<{p_rc:g} (strict={'ON' if p_strict else 'OFF'}) | {creator_banner}")
     elif scan_mode_banner == "alpha_signal_only":
         al_risk = int(CONFIG.get("alpha_signal_max_risk_score", 45) or 45)
         al_ratio_raw = float(CONFIG.get("min_buy_sell_ratio_m5", 1.5) or 0) if opt_on(CONFIG, "min_buy_sell_ratio_m5", True) else 0.0
