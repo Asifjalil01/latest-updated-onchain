@@ -2,6 +2,22 @@
 
 All notable changes to **Solana Spot Bot** are documented in this file.
 
+## v1.45.10 — Ghost-Holder Block, Accurate 2B/Mayhem Bonding Curve Progress & Pulse Dead-Stall Exit
+
+**Risk Warning: Trading can lose all of your money.**
+
+### Fixed & Improved
+- **Accurate Bonding-Curve Progress & Price for 2B-Supply / Mayhem Tokens (`server/sniperManager.ts`, `server/providers/pumpportal.ts`)**:
+  - Updated `discoverPulseSignals()` and `PumpPortalWsProvider.getSyntheticPairs()` to scale `market_cap_quote` / `usd_market_cap` by actual `total_supply`, read `real_sol_reserves` and `real_token_reserves` when provided, and cap bonding-curve completion percentage using remaining curve tokens (`min(solCurvePct, tokenCurvePct)`), preventing early `20%`-progress / `2B`-supply tokens from misreporting as `59% Curve` Stage 2 entries.
+- **Blocked Ghost / Vault-Locked Tokens (`Holders (3)`) (`sniper/bot.py`, `server/sniperManager.ts`)**:
+  - Added minimum real non-pool holder count (`pulse_min_non_pool_holders = 6`, general `4`) and minimum outside-vault supply distribution (`>= 1.0%` for Pulse, `>= 0.5%` otherwise) plus `singleMaxPct` parity checks across `hard_rug_check`, `_rpc_top_holders_stats`, and `precheckAlphaRug` so tokens with `99%+` locked in vaults/pools and only a handful of retail wallets are rejected automatically.
+- **Stage 2 Level 2 Liquidity Calibration & Pulse Dead-Stall Exit (`sniper/bot.py`, `server/sniperManager.ts`)**:
+  - Calibrated `evaluate_level2_risk()` so healthy 50%+ Stage 2 Pump.fun curves are evaluated by `real_sol` depth (`< 15 SOL` shallow, `< 30 SOL` moderate) rather than AMM `$5,000` thresholds.
+  - Added `pulse_stall_exit_minutes` (`12m` default, `dead_stall_12m`) in `TradingAccount.evaluate_exit_signal()` / `check_exits()` to close flat dead-chop coins that fail to break `+5%` peak and remain `<= +2%` PnL after 12 minutes, freeing Pulse slots cleanly without touching runners.
+- **Changelog & Version Tracking**: Updated version to `1.45.10` in `package.json` and documented all changes in `CHANGELOG.md`.
+
+---
+
 ## v1.45.9 — Level 1 Token-2022 / UNKNOWN Mandatory Security & Level 2 7-Factor Risk Scoring
 
 **Risk Warning: Trading can lose all of your money.**

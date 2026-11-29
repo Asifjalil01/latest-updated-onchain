@@ -109,6 +109,9 @@ CONFIG = {
     "pulse_stop_loss_pct": 18.0,
     "pulse_trailing_stop_pct": 8.0,
     "pulse_max_hold_minutes": 45,
+    "pulse_stall_exit_minutes": 12,
+    "pulse_min_non_pool_holders": 6,
+    "stall_exit_minutes": 0,
     "pulse_jito_tip_sol": 0.0005,
     "pulse_refresh_interval_sec": 5,
     "pulse_min_age_minutes": 1.5,
@@ -186,6 +189,7 @@ CONFIG = {
         "streak_throttle_enabled": True,
         "narrative_cap_enabled": True,
         "auto_reclaim_rent_enabled": True,
+        "pulse_stall_exit_minutes": True,
     },
     # compatibility keys kept so old settings files still load
     "cooldown_minutes": 60, "min_volume_h1_usd": 0.0,
@@ -380,6 +384,8 @@ KNOWN_POOL_OR_BURN_OWNERS = {
     "pAMMBay6oceH9fJKBRHGP5D4bD4sWpmSwMn52FMfXEA",
     "39azUYFWPz3VHgKCf3VChUwbpURdCHRxjWVowf5jUJjg",
     "6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P",
+    "WLHv2UAZm6z4KyaaELi5pjdbJh6RESMva1Rnn8pJVVh",
+    "Lock7kBijGCQLEFAmXcengzXKA88iDNQPriQ7TbgeyG",
 }
 SPL_TOKEN_PROGRAM_ID = "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"
 TOKEN_2022_PROGRAM_ID = "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb"
@@ -1671,16 +1677,26 @@ def evaluate_level2_risk(
             risk_score += 12.0
             warnings.append(f"Early fresh-wallet cluster ({fresh_cnt} wallets, {fresh_pct:.1f}%)")
 
-    # 4. Liquidity depth
+    # 4. Liquidity depth (judge Pump.fun Stage 2 curves by real SOL rather than AMM $5k/$12k thresholds)
+    dex_low = str(pair.get("dexId") or "").strip().lower()
+    is_bonding_curve = dex_low in ("pumpfun", "pump")
     liq = _f((pair.get("liquidity") or {}).get("usd"))
     if (liq is None or liq <= 0) and pp.get("real_sol"):
         liq = float(pp.get("real_sol") or 0.0) * 75.0
     liq_val = float(liq or 0.0)
-    if 0.0 < liq_val < 5000.0:
-        risk_score += 18.0
-        warnings.append(f"Shallow liquidity (${liq_val:,.0f})")
-    elif 0.0 < liq_val < 12000.0:
-        risk_score += 8.0
+    real_sol_l2 = _f(pp.get("real_sol"))
+    if is_bonding_curve:
+        if (real_sol_l2 is not None and real_sol_l2 < 15.0) or (real_sol_l2 is None and 0.0 < liq_val < 2500.0):
+            risk_score += 18.0
+            warnings.append(f"Shallow bonding curve (${liq_val:,.0f})")
+        elif (real_sol_l2 is not None and real_sol_l2 < 30.0) or (real_sol_l2 is None and 0.0 < liq_val < 3500.0):
+            risk_score += 8.0
+    else:
+        if 0.0 < liq_val < 5000.0:
+            risk_score += 18.0
+            warnings.append(f"Shallow liquidity (${liq_val:,.0f})")
+        elif 0.0 < liq_val < 12000.0:
+            risk_score += 8.0
 
     # 5. Buy/sell volume ratio & turnover
     m5 = (pair.get("txns") or {}).get("m5") or {}
@@ -1884,10 +1900,10 @@ def _rpc_mint_authorities(mint):
 _creator_addr_cache = {}
 _creator_addr_lock = threading.Lock()
 
-def _rpc_top_holders_list(mint, supply_ui, exclude_addrs=None, cfg=None):
-    """Best-effort RPC largest non-pool holders list: [{address, owner, pct}, ...]."""
+def _rpc_top_holders_stats(mint, supply_ui, exclude_addrs=None, cfg=None):
+    """Best-effort RPC largest non-pool holders stats: (non_pool_rows, pool_pct_sum, raw_count)."""
     if not supply_ui or supply_ui <= 0:
-        return None
+        return None, 0.0, 0
     excl = set(KNOWN_POOL_OR_BURN_OWNERS)
     if exclude_addrs:
         excl.update(exclude_addrs)
@@ -1921,19 +1937,26 @@ def _rpc_top_holders_list(mint, supply_ui, exclude_addrs=None, cfg=None):
                         owner = (((((mv or {}).get("data") or {}).get("parsed") or {}).get("info") or {}).get("owner") or "")
                         owners_by_idx[idx] = owner
             non_pool = []
+            pool_pct_sum = 0.0
             for idx, v in enumerate(vals):
                 addr = v.get("address") or ""
                 owner = owners_by_idx.get(idx, "")
-                if addr in excl or owner in excl or "11111111111111111" in owner:
-                    continue
                 ui = _f(v.get("uiAmount")) or 0.0
                 pct = (ui / supply_ui) * 100.0
+                if addr in excl or owner in excl or "11111111111111111" in owner:
+                    pool_pct_sum += pct
+                    continue
                 non_pool.append({"address": addr, "owner": owner or addr, "pct": pct})
-            return non_pool
+            return non_pool, pool_pct_sum, len(vals)
         except Exception:
             _mark_rpc_bad(url)
             continue
-    return None
+    return None, 0.0, 0
+
+def _rpc_top_holders_list(mint, supply_ui, exclude_addrs=None, cfg=None):
+    """Best-effort RPC largest non-pool holders list: [{address, owner, pct}, ...]."""
+    rows, _, _ = _rpc_top_holders_stats(mint, supply_ui, exclude_addrs=exclude_addrs, cfg=cfg)
+    return rows
 
 def _rpc_top_holders(mint, supply_ui, exclude_addrs=None, cfg=None):
     """Best-effort RPC largest holder calculation excluding known pool/burn addresses."""
@@ -1944,6 +1967,8 @@ def _rpc_top_holders(mint, supply_ui, exclude_addrs=None, cfg=None):
     top10_pct = sum(non_pool[:10])
     single_max = max(non_pool) if non_pool else 0.0
     return top10_pct, single_max
+
+_ORIG_RPC_TOP_HOLDERS = _rpc_top_holders
 
 def _resolve_creator_via_rpc(mint, cfg=None):
     """Best-effort creator/deployer resolution from oldest mint tx fee payer when RugCheck/PumpPortal omit it."""
@@ -3085,6 +3110,9 @@ def hard_rug_check(mint, cfg, age_s, pair=None):
         top10_pct = None
         single_max_pct = None
         non_pool_pcts = []
+        pool_pct_sum = 0.0
+        raw_holders_count = 0
+        from_rpc_holders = False
         syb = None
         rep_valid = isinstance(rep, dict) and (isinstance(rep.get("risks"), list) or rep.get("score") is not None)
 
@@ -3230,20 +3258,33 @@ def hard_rug_check(mint, cfg, age_s, pair=None):
                 # Compute true non-pool top holder % from full RugCheck report first, else RPC
                 top_holders = rep.get("topHolders")
                 if isinstance(top_holders, list) and top_holders:
+                    raw_holders_count = len(top_holders[:20])
                     for h in top_holders[:20]:
                         if not isinstance(h, dict): continue
                         addr = str(h.get("address") or "")
                         owner = str(h.get("owner") or "")
-                        if addr in known_pools or owner in known_pools or addr in KNOWN_POOL_OR_BURN_OWNERS or owner in KNOWN_POOL_OR_BURN_OWNERS:
-                            continue
                         pct = _f(h.get("pct"))
+                        if addr in known_pools or owner in known_pools or addr in KNOWN_POOL_OR_BURN_OWNERS or owner in KNOWN_POOL_OR_BURN_OWNERS:
+                            if pct is not None and pct > 0.0:
+                                pool_pct_sum += pct
+                            continue
                         if pct is not None:
                             non_pool_pcts.append(pct)
                     top10_pct = sum(non_pool_pcts[:10])
                     single_max_pct = max(non_pool_pcts) if non_pool_pcts else 0.0
 
                 if verdict[0] and top10_pct is None and supply_ui > 0 and top10_enabled:
-                    top10_pct, single_max_pct = _rpc_top_holders(mint, supply_ui, known_pools, cfg=cfg)
+                    if _rpc_top_holders is _ORIG_RPC_TOP_HOLDERS:
+                        rpc_rows, rpc_pool_pct, rpc_raw_cnt = _rpc_top_holders_stats(mint, supply_ui, known_pools, cfg=cfg)
+                        if rpc_rows is not None:
+                            from_rpc_holders = True
+                            pool_pct_sum = rpc_pool_pct
+                            raw_holders_count = rpc_raw_cnt
+                            non_pool_pcts = [float(r.get("pct") or 0.0) for r in rpc_rows]
+                            top10_pct = sum(non_pool_pcts[:10])
+                            single_max_pct = max(non_pool_pcts) if non_pool_pcts else 0.0
+                    else:
+                        top10_pct, single_max_pct = _rpc_top_holders(mint, supply_ui, known_pools, cfg=cfg)
 
                 risks = rep.get("risks") if isinstance(rep.get("risks"), list) else []
                 if verdict[0]:
@@ -3284,7 +3325,16 @@ def hard_rug_check(mint, cfg, age_s, pair=None):
                         if strict:
                             verdict = (False, "top holder concentration unavailable (fail closed)")
                     else:
-                        if top10_pct > max_top10:
+                        min_dist_pct = 1.0 if is_pulse_cand else 0.5
+                        min_real_holders = max(1, int(cfg.get("pulse_min_non_pool_holders", 6) or 6)) if is_pulse_cand else 4
+                        non_pool_total_pct = sum(non_pool_pcts) if non_pool_pcts else 0.0
+                        if raw_holders_count > 0 and not non_pool_pcts:
+                            verdict = (False, "no real non-pool holders found in top accounts")
+                        elif non_pool_pcts and non_pool_total_pct < min_dist_pct:
+                            verdict = (False, f"supply barely distributed outside vaults ({non_pool_total_pct:.2f}% < {min_dist_pct:g}%)")
+                        elif non_pool_pcts and len(non_pool_pcts) < min_real_holders and (pool_pct_sum >= 88.0 or (from_rpc_holders and raw_holders_count < 15)):
+                            verdict = (False, f"too few real holders ({len(non_pool_pcts)} < {min_real_holders} min; vaults={pool_pct_sum:.1f}%)")
+                        elif top10_pct > max_top10:
                             verdict = (False, f"top-10 non-pool holders own {top10_pct:.1f}% > {max_top10:.0f}% limit")
                         elif single_max_pct is not None and single_max_pct > max_single:
                             verdict = (False, f"single holder owns {single_max_pct:.1f}% > {max_single:.0f}% limit")
@@ -4085,6 +4135,9 @@ class TradingAccount:
         dex="",
         liq_drop_confirmed=True,
         curve_sol_drained=False,
+        stall_exit_minutes=0.0,
+        stall_max_peak_pct=5.0,
+        stall_max_pnl_pct=2.0,
     ):
         """Return (reason_or_none, trailing_active, drop_from_peak_pnl_pct)."""
         if not entry or entry <= 0 or not price or price <= 0:
@@ -4151,6 +4204,16 @@ class TradingAccount:
         max_hold = float(max_hold_minutes or 0.0)
         if max_hold > 0.0 and held_minutes >= max_hold:
             return "max_hold", trailing_active, drop_from_peak_pct
+
+        stall_min = max(0.0, float(stall_exit_minutes or 0.0))
+        if (
+            stall_min > 0.0
+            and held_minutes >= stall_min
+            and peak_chg_pct < float(stall_max_peak_pct)
+            and change_pct <= float(stall_max_pnl_pct)
+            and not principal_recovered
+        ):
+            return f"dead_stall_{stall_min:g}m", trailing_active, drop_from_peak_pct
 
         return None, trailing_active, drop_from_peak_pct
 
@@ -4287,6 +4350,10 @@ class TradingAccount:
             eff_sl = max(0.0, float(self.cfg.get("pulse_stop_loss_pct", 18.0) or 0.0)) if pos_is_pulse else sl
             eff_trail = max(0.0, float(self.cfg.get("pulse_trailing_stop_pct", 8.0) or 0.0)) if pos_is_pulse else trail
             eff_max_hold = max(0.0, float(self.cfg.get("pulse_max_hold_minutes", 45) or 0.0)) if pos_is_pulse else max_hold
+            if pos_is_pulse:
+                eff_stall_min = max(0.0, float(self.cfg.get("pulse_stall_exit_minutes", 12.0) or 0.0)) if opt_on(self.cfg, "pulse_stall_exit_minutes", True) else 0.0
+            else:
+                eff_stall_min = max(0.0, float(self.cfg.get("stall_exit_minutes", 0.0) or 0.0)) if opt_on(self.cfg, "stall_exit_minutes", True) else 0.0
             eff_recover_enabled = False if pos_is_pulse else recover_enabled
 
             held_min = max(0.0, (now_ts - pos["opened"]) / 60.0)
@@ -4312,6 +4379,7 @@ class TradingAccount:
                 dex=pos_dex,
                 liq_drop_confirmed=liq_drop_confirmed,
                 curve_sol_drained=curve_sol_drained,
+                stall_exit_minutes=eff_stall_min,
             )
             was_active = bool(pos.get("trailing_active"))
             pos["trailing_active"] = trailing_active

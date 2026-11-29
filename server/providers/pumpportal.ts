@@ -786,6 +786,22 @@ export class PumpPortalWsProvider {
       const liquidityUsd =
         solPx > 0 && st.vSolInBondingCurve > 0 ? Number((st.vSolInBondingCurve * 2 * solPx).toFixed(2)) : 0;
       const realSol = st.vSolInBondingCurve > 30 ? Number((st.vSolInBondingCurve - 30).toFixed(4)) : 0;
+      const solCurvePct = Math.min(100, Math.max(0, (realSol / 85) * 100));
+      let tokenCurvePct: number | null = null;
+      if (st.vTokensInBondingCurve > 0) {
+        if (st.vTokensInBondingCurve <= 1_100_000_000) {
+          const soldTok = Math.max(0, 1_073_000_000 - st.vTokensInBondingCurve);
+          tokenCurvePct = Math.min(100, Math.max(0, (soldTok / 793_100_000) * 100));
+        } else {
+          // Scaled custom-supply (e.g. 2B Mayhem) curve: scale baseline reserves proportionally
+          const supplyScale = Math.max(2, Math.round(st.vTokensInBondingCurve / 1_073_000_000));
+          const baseVTok = 1_073_000_000 * supplyScale;
+          const baseRealTok = 793_100_000 * supplyScale;
+          const soldTok = Math.max(0, baseVTok - st.vTokensInBondingCurve);
+          tokenCurvePct = Math.min(100, Math.max(0, (soldTok / baseRealTok) * 100));
+        }
+      }
+      const effCurvePct = tokenCurvePct !== null ? Math.min(solCurvePct, tokenCurvePct) : solCurvePct;
       const fdvUsd =
         solPx > 0 && st.marketCapSol > 0
           ? Number((st.marketCapSol * solPx).toFixed(2))
@@ -822,7 +838,7 @@ export class PumpPortalWsProvider {
           unique_traders_5m: traders5m.size,
           v_sol: Number(st.vSolInBondingCurve.toFixed(4)),
           real_sol: realSol,
-          curve_pct: Number(Math.min(100, Math.max(0, (realSol / 85) * 100)).toFixed(1)),
+          curve_pct: Number(effCurvePct.toFixed(1)),
           migrated: Boolean(st.migrated),
           creator: st.creator,
           creator_sold: st.creatorSold,

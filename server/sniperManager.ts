@@ -964,6 +964,8 @@ export class SniperManager {
       pulse_stop_loss_pct: 18.0,
       pulse_trailing_stop_pct: 8.0,
       pulse_max_hold_minutes: 45,
+      pulse_stall_exit_minutes: 12,
+      pulse_min_non_pool_holders: 6,
       pulse_jito_tip_sol: 0.0005,
       pulse_refresh_interval_sec: 5,
       pulse_min_age_minutes: 1.5,
@@ -1034,6 +1036,7 @@ export class SniperManager {
         streak_throttle_enabled: true,
         narrative_cap_enabled: true,
         auto_reclaim_rent_enabled: true,
+        pulse_stall_exit_minutes: true,
       },
     };
   }
@@ -1790,12 +1793,31 @@ export class SniperManager {
         }
       }
 
-      // Sync top-10 non-pool holder concentration check with bot.py hard_rug_check
+      // Sync top-10 non-pool holder concentration, single-holder cap, and real distribution checks with bot.py hard_rug_check
       if (isPyOptionEnabled(settings, 'max_top10_holder_pct', true) && Array.isArray(rc.topHolders) && rc.topHolders.length > 0) {
         const maxTop10 = Number(settings.max_top10_holder_pct ?? 35) || 35;
+        const maxSingle = Math.min(blockBundles ? 18 : 25, Math.max(10, maxTop10 * 0.65));
+        const isPulsePrecheck = typeof settings._pulse_strict_override === 'boolean' || Boolean(settings._is_pulse_precheck);
+        const minDistPct = isPulsePrecheck ? 1.0 : 0.5;
+        const minRealHolders = isPulsePrecheck
+          ? Math.max(1, Number(settings.pulse_min_non_pool_holders ?? 6) || 6)
+          : 4;
         const knownPools = new Set<string>([
-          '5Q544fKrFoe6tsEbD7S8EmxGTJYAKtTVhAW5Q5pge4j1',
           '11111111111111111111111111111111',
+          '5Q544fKrFoe6tsEbD7S8EmxGTJYAKtTVhAW5Q5pge4j1',
+          '675kPX9MHTjS2zt1qfr1NYHuzeLXfQM9H24wFSUt1Mp8',
+          'CAMMCzo5YL8w4VFF8KVHrK22GGUsp5VTaW7grrKgrWqK',
+          'GpMZbSM2GgvTKHJirzeGfMFoaZ8UR2X7F4v8vHTvxFbL',
+          'CPMMoo8L3F4NbTegBCKVNunggL7H1ZpdTHKxQB5qKP1C',
+          'whirLbMiicVdio4qvUfM5KAg6Ct8VwpYzGff3uctyCc',
+          'LBUZKhRxPF3XUpBCjp4YzTKgLccjZhTSDM9YuVaPwxo',
+          'Eo7WjKq67rjJQSZxS6z3YkapzY3eMj6Xy8X5EQVn5UaB',
+          'HLnpSz9h2S4hiLQ43rnSD9XkcUThA7B8hQMKmDaiTLcC',
+          'pAMMBay6oceH9fJKBRHGP5D4bD4sWpmSwMn52FMfXEA',
+          '39azUYFWPz3VHgKCf3VChUwbpURdCHRxjWVowf5jUJjg',
+          '6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P',
+          'WLHv2UAZm6z4KyaaELi5pjdbJh6RESMva1Rnn8pJVVh',
+          'Lock7kBijGCQLEFAmXcengzXKA88iDNQPriQ7TbgeyG',
         ]);
         if (rc.knownAccounts && typeof rc.knownAccounts === 'object') {
           for (const [addr, kinfo] of Object.entries<any>(rc.knownAccounts)) {
@@ -1811,26 +1833,74 @@ export class SniperManager {
           }
         }
         const nonPoolPcts: number[] = [];
+        let poolPctSum = 0;
         for (const h of rc.topHolders.slice(0, 20)) {
           const addr = String(h?.address || '');
           const owner = String(h?.owner || '');
-          if (knownPools.has(addr) || knownPools.has(owner)) continue;
           const pct = Number(h?.pct);
+          if (knownPools.has(addr) || knownPools.has(owner)) {
+            if (Number.isFinite(pct) && pct > 0) poolPctSum += pct;
+            continue;
+          }
           if (Number.isFinite(pct)) nonPoolPcts.push(pct);
         }
-        if (nonPoolPcts.length > 0) {
-          const top10Pct = nonPoolPcts.slice(0, 10).reduce((a, b) => a + b, 0);
-          if (top10Pct > maxTop10) {
-            const res = {
-              checkedAtMs: now,
-              safe: false,
-              strictApplied: isStrict,
-              reason: `Top-10 hold ${top10Pct.toFixed(1)}% > ${maxTop10}%`,
-              rcScore: Math.max(70, Math.round(normScore ?? 70)),
-            };
-            this.alphaRugPrecheckCache.set(mint, res);
-            return res;
-          }
+        if (nonPoolPcts.length === 0) {
+          const res = {
+            checkedAtMs: now,
+            safe: false,
+            strictApplied: isStrict,
+            reason: 'No real non-pool holders',
+            rcScore: Math.max(70, Math.round(normScore ?? 70)),
+          };
+          this.alphaRugPrecheckCache.set(mint, res);
+          return res;
+        }
+        const nonPoolTotalPct = nonPoolPcts.reduce((a, b) => a + b, 0);
+        const top10Pct = nonPoolPcts.slice(0, 10).reduce((a, b) => a + b, 0);
+        const singleMaxPct = Math.max(...nonPoolPcts);
+        if (nonPoolTotalPct < minDistPct) {
+          const res = {
+            checkedAtMs: now,
+            safe: false,
+            strictApplied: isStrict,
+            reason: `Supply barely distributed (${nonPoolTotalPct.toFixed(2)}% < ${minDistPct}%)`,
+            rcScore: Math.max(70, Math.round(normScore ?? 70)),
+          };
+          this.alphaRugPrecheckCache.set(mint, res);
+          return res;
+        }
+        if (poolPctSum >= 88 && nonPoolPcts.length < minRealHolders) {
+          const res = {
+            checkedAtMs: now,
+            safe: false,
+            strictApplied: isStrict,
+            reason: `Too few real holders (${nonPoolPcts.length} < ${minRealHolders})`,
+            rcScore: Math.max(70, Math.round(normScore ?? 70)),
+          };
+          this.alphaRugPrecheckCache.set(mint, res);
+          return res;
+        }
+        if (top10Pct > maxTop10) {
+          const res = {
+            checkedAtMs: now,
+            safe: false,
+            strictApplied: isStrict,
+            reason: `Top-10 hold ${top10Pct.toFixed(1)}% > ${maxTop10}%`,
+            rcScore: Math.max(70, Math.round(normScore ?? 70)),
+          };
+          this.alphaRugPrecheckCache.set(mint, res);
+          return res;
+        }
+        if (singleMaxPct > maxSingle) {
+          const res = {
+            checkedAtMs: now,
+            safe: false,
+            strictApplied: isStrict,
+            reason: `Single holder owns ${singleMaxPct.toFixed(1)}% > ${maxSingle.toFixed(0)}%`,
+            rcScore: Math.max(70, Math.round(normScore ?? 70)),
+          };
+          this.alphaRugPrecheckCache.set(mint, res);
+          return res;
         }
       }
 
@@ -2768,20 +2838,43 @@ export class SniperManager {
             const ageMin = (now - createdTs) / 60_000;
             if (ageMin < minAgeMin || (maxAgeMin2 > 0 && ageMin > maxAgeMin2 * 1.05)) continue;
           }
+          const totalSupplyRaw = Number(c.total_supply || 0);
+          const supplyUi =
+            totalSupplyRaw > 1e12 ? totalSupplyRaw / 1e6 : totalSupplyRaw > 1e6 ? totalSupplyRaw : 1_000_000_000;
+          const supplyScale = supplyUi > 1_050_000_000 ? supplyUi / 1_000_000_000 : 1.0;
           const mcapSol = Number(c.market_cap_quote || (solPx > 0 ? Number(c.usd_market_cap || 0) / solPx : 0));
           if (!Number.isFinite(mcapSol) || mcapSol <= 30) continue;
           const vSolRaw = Number(c.virtual_sol_reserves || 0);
+          const rSolRaw = Number(c.real_sol_reserves || 0);
           const vTokRaw = Number(c.virtual_token_reserves || 0);
-          const vSol = vSolRaw > 1e9 ? vSolRaw / 1e9 : Math.sqrt(mcapSol * 32.19);
+          const rTokRaw = Number(c.real_token_reserves || 0);
+          const realSolFromField = rSolRaw > 1e6 ? rSolRaw / 1e9 : rSolRaw > 0 && rSolRaw < 200 ? rSolRaw : null;
+          const vSol =
+            vSolRaw > 1e9
+              ? vSolRaw / 1e9
+              : realSolFromField !== null
+                ? 30 + realSolFromField
+                : Math.sqrt((mcapSol / supplyScale) * 32.19);
           const vTok = vTokRaw > 1e6 ? vTokRaw / 1e6 : 0;
-          const realSol = Math.max(0, vSol - 30);
-          const curvePct = Math.min(100, (realSol / 85) * 100);
+          const rTok = rTokRaw > 1e6 ? rTokRaw / 1e6 : rTokRaw > 0 ? rTokRaw : 0;
+          const realSol = realSolFromField !== null ? Math.max(0, realSolFromField) : Math.max(0, vSol - 30);
+          const solCurvePct = Math.min(100, Math.max(0, (realSol / 85) * 100));
+          let tokenCurvePct: number | null = null;
+          if (rTok > 0) {
+            const baseRealTok = rTok > 850_000_000 ? 793_100_000 * supplyScale : 793_100_000;
+            tokenCurvePct = Math.min(100, Math.max(0, ((baseRealTok - rTok) / baseRealTok) * 100));
+          } else if (vTok > 0) {
+            const baseVTok = vTok > 1_100_000_000 ? 1_073_000_000 * supplyScale : 1_073_000_000;
+            const baseRealTok = vTok > 1_100_000_000 ? 793_100_000 * supplyScale : 793_100_000;
+            tokenCurvePct = Math.min(100, Math.max(0, ((baseVTok - vTok) / baseRealTok) * 100));
+          }
+          const curvePct = tokenCurvePct !== null ? Math.min(solCurvePct, tokenCurvePct) : solCurvePct;
           if (curvePct < Math.max(30, minCurvePct - 15) || curvePct > 99.5) continue;
           const livePriceUsd =
             solPx > 0 && vSol > 0 && vTok > 0
               ? (vSol / vTok) * solPx
               : Number(c.usd_market_cap || 0) > 0
-                ? Number(c.usd_market_cap) / 1_000_000_000
+                ? Number(c.usd_market_cap) / supplyUi
                 : 0;
           pfStage2Meta.set(mint, {
             realSol: Number(realSol.toFixed(2)),
@@ -3836,6 +3929,8 @@ export class SniperManager {
         'pulse_stop_loss_pct',
         'pulse_trailing_stop_pct',
         'pulse_max_hold_minutes',
+        'pulse_stall_exit_minutes',
+        'pulse_min_non_pool_holders',
         'pulse_jito_tip_sol',
         'pulse_refresh_interval_sec',
         'pulse_min_age_minutes',

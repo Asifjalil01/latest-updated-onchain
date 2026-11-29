@@ -4729,6 +4729,177 @@ test('v1.45.9: Level 1 Token-2022/UNKNOWN mandatory security & Level 2 7-factor 
   }
 });
 
+test('v1.45.10: blocks 2B-supply false Stage 2 curves and Holders(3) ghost coins, calibrates Stage 2 Level 2 liquidity, and exits dead-flat Pulse stalls', async () => {
+  const { PumpPortalWsProvider } = await import('../providers/pumpportal.ts');
+  const pp = new PumpPortalWsProvider();
+  const nowMs = Date.now();
+
+  // 1. PumpPortal WS: 20%-token-progress anomalous curve must NOT report 59% Stage 2 curve
+  const ghostMint = 'GhostUsms2BMint1111111111111111111111111pump';
+  const goodCurveMint = 'GoodStage2Mint11111111111111111111111111pump';
+  pp.ingestFrame(
+    {
+      mint: ghostMint,
+      symbol: 'USMS',
+      name: 'USMS',
+      txType: 'buy',
+      traderPublicKey: 'SingleBuyer11111111111111111111111111111111',
+      solAmount: 0.1,
+      vSolInBondingCurve: 80.0,
+      vTokensInBondingCurve: 914_000_000,
+      marketCapSol: 198,
+    },
+    nowMs
+  );
+  pp.ingestFrame(
+    {
+      mint: goodCurveMint,
+      symbol: 'GOOD',
+      name: 'Good Curve',
+      txType: 'buy',
+      traderPublicKey: 'BuyerGood1111111111111111111111111111111111',
+      solAmount: 1.5,
+      vSolInBondingCurve: 72.5,
+      vTokensInBondingCurve: 444_000_000,
+      marketCapSol: 163,
+    },
+    nowMs
+  );
+  const synPairs = pp.getSyntheticPairs(70, 3_600_000, nowMs);
+  const synGhost = synPairs.find((p) => p.baseToken.address === ghostMint);
+  const synGood = synPairs.find((p) => p.baseToken.address === goodCurveMint);
+  assert.ok(synGhost && synGhost._pumpportal.curve_pct <= 22, `Expected USMS-style curve <= 22%, got ${synGhost?._pumpportal.curve_pct}`);
+  assert.ok(synGood && Math.abs(synGood._pumpportal.curve_pct - 50.0) <= 0.5, `Expected normal 50% curve untouched, got ${synGood?._pumpportal.curve_pct}`);
+
+  // 2. SniperManager discoverPulseSignals + precheckAlphaRug: 2B token & Holders(3) ghost coins rejected
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sniper-v14510-'));
+  try {
+    const mgr = new SniperManager({ baseDir: tmpDir, startTimers: false });
+    (mgr as any).solPriceUsd = 70;
+    const mint2B = 'TwoBillion20PctMint111111111111111111111pump';
+    const mintGhostHolders = 'GhostHolders3Mint11111111111111111111111pump';
+    const pairGhost = 'GhostPairVault111111111111111111111111111111';
+    const mayhemVault = '8w4MayhemVault11111111111111111111111111de6s';
+
+    (mgr as any).fetchJsonWithTimeout = async (url: string) => {
+      if (url.includes('frontend-api-v3.pump.fun/coins?offset=0')) {
+        return [
+          {
+            mint: mint2B,
+            symbol: 'USMS2B',
+            name: 'USMS 2B',
+            created_timestamp: nowMs - 8 * 60_000,
+            total_supply: 2_000_000_000_000_000,
+            usd_market_cap: 13800,
+            virtual_sol_reserves: 0,
+            virtual_token_reserves: 914_000_000_000_000,
+            real_token_reserves: 634_200_000_000_000,
+            creator: 'Dev2B11111111111111111111111111111111111111',
+          },
+        ];
+      }
+      if (url.includes('frontend-api-v3.pump.fun/coins?offset=50')) return [];
+      if (url.includes('geckoterminal')) return { data: [] };
+      if (url.includes('dexscreener.com/tokens/v1/solana/')) {
+        return [
+          {
+            baseToken: { address: mint2B, symbol: 'USMS2B', name: 'USMS 2B' },
+            dexId: 'pumpfun',
+            pairAddress: pairGhost,
+            pairCreatedAt: nowMs - 8 * 60_000,
+            priceUsd: '0.00001383',
+            liquidity: { usd: 6000 },
+            volume: { m5: 2400 },
+            txns: { m5: { buys: 40, sells: 10 } },
+          },
+        ];
+      }
+      if (url.includes(`rugcheck.xyz/v1/tokens/${mintGhostHolders}/report`)) {
+        return {
+          score_normalised: 6,
+          risks: [],
+          insiderNetworks: [],
+          knownAccounts: { [mayhemVault]: { type: 'LOCKER' } },
+          markets: [{ pubkey: pairGhost, marketType: 'pump_fun' }],
+          topHolders: [
+            { address: mayhemVault, owner: mayhemVault, pct: 57.92 },
+            { address: pairGhost, owner: pairGhost, pct: 42.05 },
+            { address: 'Es7SingleRetail1111111111111111111111111ZJd1', owner: 'Es7SingleRetail1111111111111111111111111ZJd1', pct: 0.01 },
+          ],
+        };
+      }
+      return null;
+    };
+
+    const disc = await mgr.discoverPulseSignals({ force: true });
+    assert.equal(
+      disc.signals.some((s) => s.mint === mint2B && s.status === 'AUTO_BUY'),
+      false,
+      'Expected 2B-supply 20%-curve token NOT to auto-qualify as 59% Stage 2'
+    );
+    const pulseRc = await (mgr as any).precheckAlphaRug(mintGhostHolders, { ...mgr.getStatus().settings, _pulse_strict_override: false });
+    assert.equal(pulseRc.safe, false);
+    assert.match(pulseRc.reason || '', /Supply barely distributed|Too few real holders/i);
+
+    // 3. Python bot.py: Holders(3) blocked via RugCheck & via RPC fallback, Level 2 curve liquidity clean, dead-stall exit works
+    const pyScript = [
+      'import sys, types, json, time',
+      'req = types.ModuleType("requests")',
+      'req.Session = lambda: None',
+      'sys.modules["requests"] = req',
+      'sys.path.insert(0, "sniper")',
+      'import bot',
+      `TMP_DIR = ${JSON.stringify(tmpDir)}`,
+      'bot._base_dir = lambda: TMP_DIR',
+      'bot.log = lambda *a, **k: None',
+      'now_ms = int(time.time() * 1000)',
+      'SPL_ID = "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"',
+      'bot._rpc_mint_account_info = lambda *a, **k: {"mint_auth": None, "freeze_auth": None, "decimals": 6, "supply_ui": 2_000_000_000.0, "owner_program": SPL_ID, "is_token2022": False, "disallowed_extensions": [], "disallowed_reasons": [], "token2022_warnings": [], "token2022_warning_extensions": [], "token2022_transfer_fee_bps": None}',
+      'bot._check_sell_route = lambda *a, **k: (True, "ok")',
+      'bot._resolve_creator_via_rpc = lambda *a, **k: ""',
+      'bot._analyze_sybil_details = lambda *a, **k: {"shared_cnt": 0, "shared_funder": None, "dev_shared_funder": None, "fresh_cnt": 0, "fresh_pct": 0.0}',
+      'cfg_p = {**bot.CONFIG, "mode": "paper", "smart_money_scan_mode": "pulse_only", "pulse_strict_rugcheck": False}',
+      // Case A: Holders(3) in RugCheck topHolders (0.01% non-pool)
+      'm_g1 = "GhostRcMint111111111111111111111111111111111"',
+      'pair_g = {"baseToken": {"address": m_g1, "symbol": "USMS"}, "dexId": "pumpfun", "pairAddress": "PairG1", "priceUsd": "0.0000138", "liquidity": {"usd": 6000}, "txns": {"m5": {"buys": 30, "sells": 10}}, "_pulse_signal": {"mint": m_g1, "stage": "stage2"}}',
+      'bot._prefetched_rugcheck[m_g1] = (time.time(), {"score_normalised": 6, "risks": [], "insiderNetworks": [], "knownAccounts": {"Mayhem1": {"type": "LOCKER"}}, "markets": [{"pubkey": "PairG1"}], "topHolders": [{"address": "Mayhem1", "owner": "Mayhem1", "pct": 57.92}, {"address": "PairG1", "owner": "PairG1", "pct": 42.05}, {"address": "OneHolder", "owner": "OneHolder", "pct": 0.01}]})',
+      'ok_rc_ghost, why_rc_ghost = bot.hard_rug_check(m_g1, cfg_p, 180.0, pair=pair_g)',
+      // Case B: Holders(3) with 2.5% non-pool & empty topHolders triggering _rpc_top_holders_stats fallback
+      'm_g2 = "GhostRpcMint22222222222222222222222222222222"',
+      'pair_g2 = {"baseToken": {"address": m_g2, "symbol": "GHOST2"}, "dexId": "pumpfun", "pairAddress": "PairG2", "priceUsd": "0.0000138", "liquidity": {"usd": 6000}, "txns": {"m5": {"buys": 30, "sells": 10}}, "_pulse_signal": {"mint": m_g2, "stage": "stage2"}}',
+      'bot._prefetched_rugcheck[m_g2] = (time.time(), {"score_normalised": 6, "risks": [], "insiderNetworks": [], "topHolders": []})',
+      'bot._rpc_top_holders_stats = lambda *a, **k: ([{"address": "H1", "owner": "O1", "pct": 2.5}], 97.5, 3)',
+      'ok_rpc_ghost, why_rpc_ghost = bot.hard_rug_check(m_g2, cfg_p, 180.0, pair=pair_g2)',
+      // Level 2: healthy Stage 2 Pump.fun curve ($4,924 liq, 65 real_sol) must NOT emit Shallow liquidity
+      'pair_s2 = {"baseToken": {"address": "CleanS211", "symbol": "SOOTS"}, "dexId": "pumpfun", "liquidity": {"usd": 4924}, "txns": {"m5": {"buys": 30, "sells": 5}}, "volume": {"m5": 9000}, "_pumpportal": {"real_sol": 65.0, "unique_traders_5m": 20}}',
+      'l2_s2 = bot.evaluate_level2_risk(pair_s2, cfg_p, age_s=120.0)',
+      // Dead-stall exit evaluation
+      'ev = bot.TradingAccount.evaluate_exit_signal',
+      'r_stall, _, _ = ev(0.0000138, 0.0000136, 0.0000138, 30.0, 8.0, 12.2, 45.0, stop_loss_pct=18.0, stall_exit_minutes=12.0)',
+      'r_early, _, _ = ev(0.0000138, 0.0000136, 0.0000138, 30.0, 8.0, 5.0, 45.0, stop_loss_pct=18.0, stall_exit_minutes=12.0)',
+      'r_popped, _, _ = ev(0.0000138, 0.0000139, 0.0000148, 30.0, 8.0, 14.0, 45.0, stop_loss_pct=18.0, stall_exit_minutes=12.0)',
+      'print(json.dumps({"ok_rc_ghost": ok_rc_ghost, "why_rc_ghost": why_rc_ghost, "ok_rpc_ghost": ok_rpc_ghost, "why_rpc_ghost": why_rpc_ghost, "l2_warnings": l2_s2["warnings"], "r_stall": r_stall, "r_early": r_early, "r_popped": r_popped}))',
+    ].join('\n');
+
+    const rawPy = execFileSync('python3', ['-c', pyScript], { encoding: 'utf-8' });
+    const pyOut = JSON.parse(rawPy.trim().split('\n').pop() || '{}');
+    assert.equal(pyOut.ok_rc_ghost, false);
+    assert.match(pyOut.why_rc_ghost, /supply barely distributed/i);
+    assert.equal(pyOut.ok_rpc_ghost, false);
+    assert.match(pyOut.why_rpc_ghost, /too few real holders/i);
+    assert.equal(
+      (pyOut.l2_warnings as string[]).some((w) => /Shallow/i.test(w)),
+      false,
+      `Expected no Shallow warning on 65 SOL Stage 2 curve, got ${JSON.stringify(pyOut.l2_warnings)}`
+    );
+    assert.equal(pyOut.r_stall, 'dead_stall_12m');
+    assert.equal(pyOut.r_early, null);
+    assert.equal(pyOut.r_popped, null);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
 
 
 
