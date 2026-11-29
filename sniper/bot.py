@@ -893,7 +893,7 @@ def _ingest_ws_bridge_payload(resp):
             _smart_buy_pending_mints.pop(k, None)
         for k in [k for k, ts in _alpha_pending_mints.items() if now_ts - ts > 180.0]:
             _alpha_pending_mints.pop(k, None)
-        for k in [k for k, ts in _pulse_pending_mints.items() if now_ts - ts > 180.0]:
+        for k in [k for k, ts in _pulse_pending_mints.items() if now_ts - ts > 90.0]:
             _pulse_pending_mints.pop(k, None)
     if sb_added or wh_added or al_added or pl_added:
         with _stats_lock:
@@ -4123,6 +4123,10 @@ def scan_and_buy(acct, cfg):
     if acct.state.get("scan_paused"):
         acct.state["scan_paused"] = False
         acct.save()
+        now_purge = time.time()
+        with _ws_feed_lock:
+            for km in [km for km, ts in _pulse_pending_mints.items() if now_purge - ts > 45.0]:
+                _pulse_pending_mints.pop(km, None)
         log(f"▶ Slot freed ({cnt}/{max_pos}) — resuming scan for new coins.")
 
     _maybe_summary()
@@ -4369,8 +4373,29 @@ def scan_and_buy(acct, cfg):
                 need_ds_mints.append(r_mint)
 
         if need_ds_mints:
+            ds_batch_mints = need_ds_mints[:30]
+            jup_on = opt_on(cfg, "use_jupiter_price", True)
+            batch_ds = None
+            jup_now = {}
             try:
-                batch_ds = get_json(f"{DEX}/tokens/v1/solana/{','.join(need_ds_mints[:30])}", timeout=1.6)
+                if jup_on:
+                    px_pool = ThreadPoolExecutor(max_workers=2)
+                    try:
+                        f_ds = px_pool.submit(get_json, f"{DEX}/tokens/v1/solana/{','.join(ds_batch_mints)}", timeout=1.6)
+                        f_jup = px_pool.submit(_jupiter_prices, ds_batch_mints, cfg)
+                        try:
+                            batch_ds = f_ds.result()
+                        except Exception:
+                            batch_ds = None
+                        try:
+                            jup_now = f_jup.result() or {}
+                        except Exception:
+                            jup_now = {}
+                    finally:
+                        px_pool.shutdown(wait=False)
+                else:
+                    batch_ds = get_json(f"{DEX}/tokens/v1/solana/{','.join(ds_batch_mints)}", timeout=1.6)
+
                 best_fresh_by_mint = {}
                 if isinstance(batch_ds, list):
                     for fp in batch_ds:
@@ -4399,21 +4424,12 @@ def scan_and_buy(acct, cfg):
                             best_fresh_by_mint[fmint] = (score_pair, f_px, _f((fp.get("liquidity") or {}).get("usd")))
                 for fmint, (_sc, f_px, f_liq_opt) in best_fresh_by_mint.items():
                     refreshed_quotes[fmint] = (f_px, f_liq_opt)
-            except Exception:
-                pass
-
-        missing_jup = [
-            r_mint for r_mint, r_pair, _rs, _ra in ready_candidates
-            if r_mint not in refreshed_quotes
-            and not want_curve_by_mint.get(r_mint, False)
-            and ((_f(r_pair.get("priceUsd")) or 0.0) <= 0.0 or r_pair.get("_synthetic"))
-        ]
-        if missing_jup:
-            try:
-                jup_now = _jupiter_prices(missing_jup, cfg)
-                for jm, jpx in jup_now.items():
-                    if jpx and jpx > 0:
-                        refreshed_quotes[jm] = (jpx, None)
+                # Prefer live Jupiter batch spot price over lagged DexScreener price (matches monitor() price source)
+                if isinstance(jup_now, dict):
+                    for jm, jpx in jup_now.items():
+                        if jpx and jpx > 0 and jm not in refreshed_quotes or (jpx and jpx > 0 and jm in want_curve_by_mint):
+                            prev_liq = refreshed_quotes[jm][1] if jm in refreshed_quotes else None
+                            refreshed_quotes[jm] = (jpx, prev_liq)
             except Exception:
                 pass
 
@@ -4675,6 +4691,10 @@ def monitor(acct):
             with acct.lock:
                 acct.state["scan_paused"] = False
                 acct.save()
+            now_purge = time.time()
+            with _ws_feed_lock:
+                for km in [km for km, ts in _pulse_pending_mints.items() if now_purge - ts > 45.0]:
+                    _pulse_pending_mints.pop(km, None)
             log(f"▶ Slot freed ({cnt}/{max_pos}) — resuming scan for new coins.")
             _scan_wake.set()
         _process_sell_queue(acct, {})

@@ -2,6 +2,22 @@
 
 All notable changes to **Solana Spot Bot** are documented in this file.
 
+## v1.45.7 — Live Buy-Time Price Synchronization, Stale Pulse Signal Expiry & Curve Label Precision
+
+**Risk Warning: Trading can lose all of your money.**
+
+### Fixed & Improved
+- **Eliminated Buy-vs-Monitor Price Mismatch on Stage 2 & Stage 3 Entries (`sniper/bot.py`, `server/sniperManager.ts`)**:
+  - Updated `scan_and_buy()` in `sniper/bot.py` to fetch live batch **Jupiter prices** (`_jupiter_prices`) concurrently alongside the batch DexScreener refresh for all non-WS candidates (including Stage 2 bonding curve tokens when fresh `<3s` WebSocket ticks are unavailable), matching `monitor()`'s exact live pricing source and preventing artificial 1-second `+60%–125%` jumps from lagged DexScreener prices.
+  - Updated `discoverPulseSignals()` in `server/sniperManager.ts` to compute `livePriceUsd` directly from Pump.fun's live virtual bonding-curve reserves (`virtual_sol_reserves / virtual_token_reserves`, fallback `usd_market_cap / 1e9`) so Stage 2 pairs carry accurate current curve prices before reaching `bot.py`.
+- **Expired Stale Pulse Signals Before Delayed Slot-Open Buys (`server/sniperManager.ts`, `sniper/bot.py`)**:
+  - Tightened Pulse signal feed TTL in `getPumpPortalFeed()` from **10 minutes** to **90 seconds** (`pulseCutoff = 90s`), refreshed `tsMs` whenever `discoverPulseSignals()` re-confirms an active `AUTO_BUY`/`READY` coin, reduced `_pulse_pending_mints` retention in `bot.py` from `180s` to `90s`, and automatically purged `>45s` stale pending Pulse mints whenever `scan_paused` resumes after a slot frees up.
+- **1-Decimal Bonding Curve Percentage Display (`server/sniperManager.ts`, `src/components/views/PythonSniperView.tsx`)**:
+  - Replaced `.toFixed(0)` rounding with `Number(curvePct.toFixed(1))` in Stage 2 status badges and pending reasons so borderline curves display clearly (e.g., `Curve 49.5% < 50%` instead of `Curve 50% < 50%`).
+- **Changelog & Version Tracking**: Updated version to `1.45.7` in `package.json` and documented all changes in `CHANGELOG.md`.
+
+---
+
 ## v1.45.6 — Low-Latency Pulse Execution, Cached RugCheck/WS Bridge & Parallel Screening
 
 **Risk Warning: Trading can lose all of your money.**

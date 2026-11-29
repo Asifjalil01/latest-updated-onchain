@@ -2505,9 +2505,9 @@ export class SniperManager {
             const pendingReason = creatorSold
               ? 'Creator sold'
               : curvePct < minCurvePct
-                ? `Curve ${curvePct.toFixed(0)}% < ${minCurvePct}%`
+                ? `Curve ${Number(curvePct.toFixed(1))}% < ${minCurvePct}%`
                 : curvePct > maxCurvePct
-                  ? `Curve ${curvePct.toFixed(0)}% > ${maxCurvePct}%`
+                  ? `Curve ${Number(curvePct.toFixed(1))}% > ${maxCurvePct}%`
                   : realSol < minRealSol
                     ? `${realSol.toFixed(1)} < ${minRealSol} SOL`
                     : buys < minBuys
@@ -2632,7 +2632,7 @@ export class SniperManager {
 
       const pfStage2Meta = new Map<
         string,
-        { realSol: number; curvePct: number; vSol: number; liquidityUsd: number; creator: string; symbol: string; name: string }
+        { realSol: number; curvePct: number; vSol: number; liquidityUsd: number; livePriceUsd: number; creator: string; symbol: string; name: string }
       >();
       const pfCombined = [
         ...(Array.isArray(pfStage2Res1) ? pfStage2Res1 : []),
@@ -2652,15 +2652,25 @@ export class SniperManager {
           }
           const mcapSol = Number(c.market_cap_quote || (solPx > 0 ? Number(c.usd_market_cap || 0) / solPx : 0));
           if (!Number.isFinite(mcapSol) || mcapSol <= 30) continue;
-          const vSol = Math.sqrt(mcapSol * 32.19);
+          const vSolRaw = Number(c.virtual_sol_reserves || 0);
+          const vTokRaw = Number(c.virtual_token_reserves || 0);
+          const vSol = vSolRaw > 1e9 ? vSolRaw / 1e9 : Math.sqrt(mcapSol * 32.19);
+          const vTok = vTokRaw > 1e6 ? vTokRaw / 1e6 : 0;
           const realSol = Math.max(0, vSol - 30);
           const curvePct = Math.min(100, (realSol / 85) * 100);
           if (curvePct < Math.max(30, minCurvePct - 15) || curvePct > 99.5) continue;
+          const livePriceUsd =
+            solPx > 0 && vSol > 0 && vTok > 0
+              ? (vSol / vTok) * solPx
+              : Number(c.usd_market_cap || 0) > 0
+                ? Number(c.usd_market_cap) / 1_000_000_000
+                : 0;
           pfStage2Meta.set(mint, {
             realSol: Number(realSol.toFixed(2)),
             curvePct: Number(curvePct.toFixed(1)),
             vSol: Number(vSol.toFixed(2)),
             liquidityUsd: Number((vSol * 2 * solPx).toFixed(2)),
+            livePriceUsd: Number.isFinite(livePriceUsd) && livePriceUsd > 0 ? livePriceUsd : 0,
             creator: String(c.creator || ''),
             symbol: String(c.symbol || mint.slice(0, 6)),
             name: String(c.name || c.symbol || 'Unknown'),
@@ -2726,15 +2736,18 @@ export class SniperManager {
           const pair = bestStage2ByMint.get(mint);
           if (!pair) continue;
           if (!this.manualPulseBuys.has(mint) && !this.isWithinPulseAgeWindow(pair, settings, evalNow)) continue;
-          const px = Number(pair?.priceUsd || 0);
+          const px = meta.livePriceUsd > 0 ? meta.livePriceUsd : Number(pair?.priceUsd || 0);
           if (px <= 0) continue;
-          const liqUsd = Number(pair?.liquidity?.usd || meta.liquidityUsd || 0);
+          const liqUsd = Math.max(Number(pair?.liquidity?.usd || 0), Number(meta.liquidityUsd || 0));
           const buys = Number(pair?.txns?.m5?.buys || 0);
           const sells = Number(pair?.txns?.m5?.sells || 0);
           const chg5m = Number(pair?.priceChange?.m5 || 0);
           const vol5m = Number(pair?.volume?.m5 || 0);
           const enrichedPair = {
             ...pair,
+            ...(meta.livePriceUsd > 0
+              ? { priceUsd: meta.livePriceUsd.toFixed(12).replace(/0+$/, '').replace(/\.$/, '') }
+              : {}),
             liquidity: { ...(pair.liquidity || {}), usd: liqUsd },
             _pumpportal: {
               ...(pair._pumpportal || {}),
@@ -2760,9 +2773,9 @@ export class SniperManager {
           const flowOk = buys >= minBuys && buys >= sells * minRatio;
           const qualifies = inCurveBand && flowOk && riskScore <= Math.max(50, maxRcScore);
           const pendingReason = meta.curvePct < minCurvePct
-            ? `Curve ${meta.curvePct.toFixed(0)}% < ${minCurvePct}%`
+            ? `Curve ${Number(meta.curvePct.toFixed(1))}% < ${minCurvePct}%`
             : meta.curvePct > maxCurvePct
-              ? `Curve ${meta.curvePct.toFixed(0)}% > ${maxCurvePct}%`
+              ? `Curve ${Number(meta.curvePct.toFixed(1))}% > ${maxCurvePct}%`
               : meta.realSol < minRealSol
                 ? `${meta.realSol.toFixed(1)} < ${minRealSol} SOL`
                 : buys < minBuys
@@ -2901,6 +2914,7 @@ export class SniperManager {
 
         const existing = this.pulseSignalsBuffer.find((s) => s.mint === item.mint);
         if (existing) {
+          const prevStatus = existing.status;
           existing.stage = item.stage;
           existing.source = item.source;
           existing.dexId = item.dexId;
@@ -2915,6 +2929,13 @@ export class SniperManager {
           existing.pair = item.pair;
           if (!this.manualPulseBuys.has(item.mint)) {
             existing.status = status;
+            if (status === 'AUTO_BUY' || status === 'READY') {
+              const refreshNow = Date.now();
+              existing.tsMs = refreshNow;
+              if (prevStatus !== status) {
+                existing.timestamp = new Date(refreshNow).toLocaleTimeString();
+              }
+            }
             if ((rugUnsafe || isPendingRc) && rcVerdict?.reason) existing.skipReason = rcVerdict.reason;
             else if (status === 'PENDING' && item.pendingReason) existing.skipReason = item.pendingReason;
             else delete existing.skipReason;
@@ -3197,7 +3218,7 @@ export class SniperManager {
           })
       : [];
 
-    const pulseCutoff = nowMs - 10 * 60_000;
+    const pulseCutoff = nowMs - 90_000;
     const pulse_signals = pulseActive
       ? this.pulseSignalsBuffer
           .filter(

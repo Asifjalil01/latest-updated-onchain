@@ -102,7 +102,7 @@
   "min_unique_makers_ratio": 0.25,
   "min_unique_traders_5m": 6,
   "sol_regime_filter_enabled": true,
-  "sol_regime_max_drop_pct": 2.0,
+  "sol_regime_max_drop_pct": 2,
   "sol_regime_action": "pause",
   "anti_top_wick_enabled": true,
   "max_short_spike_pct": 50,

@@ -4220,8 +4220,8 @@ test('v1.45.6: Pulse forwards rcReport & Stage 2 WS open_prices, bot.py screens 
       'def mk_pair(m, sym, dex, liq, px, buys):',
       '    return {"baseToken": {"address": m, "symbol": sym}, "dexId": dex, "pairAddress": "P_" + sym, "priceUsd": str(px), "pairCreatedAt": now_ms - 5 * 60000, "liquidity": {"usd": liq}, "volume": {"m5": 9000}, "txns": {"m5": {"buys": buys, "sells": 8}}, "_pumpportal": {"curve_pct": 72.0 if dex == "pumpfun" else 100.0, "real_sol": 61.0, "migrated": dex != "pumpfun", "unique_traders_5m": 20}}',
       'def mock_get_json(url, params=None, timeout=6, headers=None):',
-      '    ds_urls.append(url)',
       '    if "tokens/v1/solana/" in url:',
+      '        ds_urls.append(url)',
       '        if len(ds_urls) == 1:',
       '            return [mk_pair(m1, "GROK", "pumpfun", 19500, 0.000019, 60), mk_pair(m2, "GROK2", "pumpswap", 32000, 0.000030, 50), mk_pair(m3, "MARS", "pumpswap", 28000, 0.000040, 40), mk_pair(m4, "BELIEVE", "pumpswap", 26000, 0.000050, 30)]',
       '        return [mk_pair(m3, "MARS", "pumpswap", 28000, 0.000044, 42), mk_pair(m4, "BELIEVE", "pumpswap", 26000, 0.000055, 32)]',
@@ -4259,6 +4259,124 @@ test('v1.45.6: Pulse forwards rcReport & Stage 2 WS open_prices, bot.py screens 
     assert.ok(Math.abs((pyOut.m4_entry ?? 0) - 0.000055) < 1e-9, `Expected m4 batch DS price 0.000055, got ${pyOut.m4_entry}`);
   } finally {
     pp.stop();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('v1.45.7: Paper buy prefers live Jupiter price over lagged DexScreener on Stage 2/3, expires >90s stale Pulse signals, and purges >45s signals on slot unpause', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sniper-v1457-'));
+  try {
+    const mgr = new SniperManager({ baseDir: tmpDir, startTimers: false });
+    mgr.updateSettings({
+      smart_money_scan_mode: 'pulse_only',
+      pulse_stage: 'both',
+      pulse_auto_buy: true,
+      pulse_min_age_minutes: 1.5,
+      pulse_max_age_minutes: 120,
+    });
+    const nowMs = Date.now();
+    const staleMint = 'PulseStale111111111111111111111111111111111';
+    const freshMint = 'PulseFresh222222222222222222222222222222222';
+    (mgr as any).pulseSignalsBuffer = [
+      {
+        id: 'pls_stale',
+        mint: staleMint,
+        symbol: 'STALE',
+        name: 'Stale',
+        stage: 'stage2',
+        source: 'Photon/Axiom Stage 2 · 64% Curve',
+        dexId: 'pumpfun',
+        curvePct: 64.0,
+        realSol: 54.4,
+        liquidityUsd: 12000,
+        buys5m: 40,
+        sells5m: 10,
+        priceChange5m: 80,
+        volume5m: 5000,
+        riskScore: 12,
+        timestamp: '10:49:06 am',
+        status: 'AUTO_BUY',
+        tsMs: nowMs - 120_000,
+        pair: { baseToken: { address: staleMint, symbol: 'STALE' }, dexId: 'pumpfun', priceUsd: '0.000010', pairCreatedAt: nowMs - 5 * 60_000, liquidity: { usd: 12000 }, txns: { m5: { buys: 40, sells: 10 } } },
+      },
+      {
+        id: 'pls_fresh',
+        mint: freshMint,
+        symbol: 'FRESH',
+        name: 'Fresh',
+        stage: 'stage2',
+        source: 'Photon/Axiom Stage 2 · 58% Curve',
+        dexId: 'pumpfun',
+        curvePct: 58.0,
+        realSol: 49.3,
+        liquidityUsd: 11200,
+        buys5m: 55,
+        sells5m: 12,
+        priceChange5m: 140,
+        volume5m: 8000,
+        riskScore: 8,
+        timestamp: '10:52:10 am',
+        status: 'AUTO_BUY',
+        tsMs: nowMs - 10_000,
+        pair: { baseToken: { address: freshMint, symbol: 'FRESH' }, dexId: 'pumpfun', priceUsd: '0.000015', pairCreatedAt: nowMs - 5 * 60_000, liquidity: { usd: 11200 }, txns: { m5: { buys: 55, sells: 12 } } },
+      },
+    ];
+    const feed = mgr.getPumpPortalFeed();
+    assert.equal(feed.pulse_signals.some((s) => s.mint === staleMint), false, 'Expected >90s stale Pulse signal to expire from bot feed');
+    assert.equal(feed.pulse_signals.some((s) => s.mint === freshMint), true, 'Expected fresh 10s Pulse signal to stay active in bot feed');
+
+    const pyScript = [
+      'import sys, types, json, time, os',
+      'req = types.ModuleType("requests")',
+      'class DummySess:',
+      '    def get(self, *a, **k): raise RuntimeError("no net")',
+      '    def post(self, *a, **k): raise RuntimeError("no net")',
+      'req.Session = lambda: DummySess()',
+      'sys.modules["requests"] = req',
+      'sys.path.insert(0, os.path.abspath("sniper"))',
+      'import bot',
+      'bot._base_dir = lambda: ' + JSON.stringify(tmpDir),
+      'bot.log = lambda *a, **k: None',
+      'now_ms = int(time.time() * 1000)',
+      'm_abu = "AbuStage2Mint1111111111111111111111111111111"',
+      'm_old = "OldPendingMint222222222222222222222222222222"',
+      'bot._pulse_pending_mints.clear()',
+      'bot._pulse_pending_mints[m_old] = time.time() - 60.0',
+      'bot._ws_pulse_signals.clear()',
+      'bot._ws_open_prices.clear()',
+      'bot._pulse_pairs.clear()',
+      'bot._prefetched_rugcheck[m_abu] = (time.time(), {"score_normalised": 6, "risks": [], "insiderNetworks": [], "topHolders": []})',
+      'bot._ws_pulse_signals[m_abu] = {"mint": m_abu, "symbol": "ABU", "stage": "stage2", "source": "Photon/Axiom Stage 2", "dexId": "pumpfun", "curvePct": 58.0, "realSol": 49.0, "liquidityUsd": 11163, "riskScore": 6, "status": "AUTO_BUY"}',
+      'pair_abu = {"baseToken": {"address": m_abu, "symbol": "ABU"}, "dexId": "pumpfun", "pairAddress": "P_ABU", "priceUsd": "0.00000919", "pairCreatedAt": now_ms - 5 * 60000, "liquidity": {"usd": 11163}, "volume": {"m5": 9000}, "txns": {"m5": {"buys": 58, "sells": 12}}, "_pumpportal": {"curve_pct": 58.0, "real_sol": 49.0, "migrated": False, "unique_traders_5m": 25}}',
+      'def mock_get_json(url, params=None, timeout=6, headers=None):',
+      '    if "tokens/v1/solana/" in url:',
+      '        return [pair_abu]',
+      '    if "jup.ag" in url:',
+      '        return {m_abu: {"usdPrice": 0.00001511}}',
+      '    return None',
+      'bot.get_json = mock_get_json',
+      'bot._ORIG_GET_JSON = mock_get_json',
+      'bot._rpc_mint_account_info = lambda m, cfg=None: {"mint_auth": None, "freeze_auth": None, "decimals": 6, "supply_ui": 1_000_000_000.0, "disallowed_extensions": []}',
+      'bot._resolve_creator_via_rpc = lambda *a, **k: ""',
+      'bot._analyze_sybil_details = lambda *a, **k: {"shared_cnt": 0, "shared_funder": None, "dev_shared_funder": None, "fresh_cnt": 0, "fresh_pct": 0.0}',
+      'bot._check_sell_route = lambda *a, **k: (True, "ok")',
+      'bot._evaluate_sol_regime = lambda c: {"action": "ok", "size_mult": 1.0}',
+      'bot._evaluate_streak_throttle = lambda a, c: {"action": "ok", "size_mult": 1.0}',
+      'bot.get_sol_price_usd = lambda *a, **k: (70.63, time.time())',
+      'bot.fetch_candidate_mints = lambda c: [m_abu]',
+      'cfg = {**bot.CONFIG, "mode": "paper", "smart_money_scan_mode": "pulse_only", "max_open_positions": 3, "pulse_trade_size_usd": 1.0, "use_jupiter_price": True}',
+      'acct = bot.TradingAccount(cfg, mode="paper")',
+      'acct.state["scan_paused"] = True',
+      'bot.scan_and_buy(acct, cfg)',
+      'entry_px = (acct.state["positions"].get(m_abu) or {}).get("entry_price")',
+      'print(json.dumps({"entry_px": entry_px, "old_purged": m_old not in bot._pulse_pending_mints}))',
+    ].join('\n');
+
+    const rawPy = execFileSync('python3', ['-c', pyScript], { encoding: 'utf-8' });
+    const pyOut = JSON.parse(rawPy.trim().split('\n').pop() || '{}');
+    assert.ok(Math.abs((pyOut.entry_px ?? 0) - 0.00001511) < 1e-9, `Expected live Jupiter price 0.00001511 to override lagged DexScreener 0.00000919, got ${pyOut.entry_px}`);
+    assert.equal(pyOut.old_purged, true, 'Expected >45s stale pending Pulse mint to be purged when scan_paused resets');
+  } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });

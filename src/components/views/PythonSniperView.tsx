@@ -3905,7 +3905,7 @@ export function PythonSniperView() {
                               : 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 border border-emerald-500/30'
                           }`}
                         >
-                          {sig.stage === 'stage2' ? `Stage 2 · ${sig.curvePct.toFixed(0)}% Curve` : `Stage 3 · Migrated`}
+                          {sig.stage === 'stage2' ? `Stage 2 · ${Number(sig.curvePct.toFixed(1))}% Curve` : `Stage 3 · Migrated`}
                         </span>
                         <span className="block text-[11px] text-slate-500 dark:text-slate-400">{sig.source}</span>
                       </td>
@@ -3914,7 +3914,7 @@ export function PythonSniperView() {
                           ${sig.liquidityUsd.toLocaleString(undefined, { maximumFractionDigits: 0 })}
                         </span>
                         <span className="text-[10px] text-slate-400">
-                          {sig.realSol.toFixed(1)} SOL · {sig.curvePct.toFixed(0)}%
+                          {sig.realSol.toFixed(1)} SOL · {Number(sig.curvePct.toFixed(1))}%
                         </span>
                       </td>
                       <td className="py-2.5 px-3 text-right text-slate-700 dark:text-slate-300">
