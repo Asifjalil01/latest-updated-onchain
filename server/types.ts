@@ -255,6 +255,8 @@ export interface SecurityReport {
   mintAuthorityRevoked: boolean | null;
   freezeAuthorityRevoked: boolean | null;
   token2022DisallowedExtensions: string[];
+  token2022WarningExtensions?: string[];
+  token2022TransferFeeBps?: number | null;
   rugCheckScore: number | null;
   rugCheckRisks: string[];
   lpLockedOrBurnedPct: number | null;
@@ -276,6 +278,8 @@ export interface SecurityReport {
   sellTaxPct: number | null;
   tradingEnabled: boolean;
   tokenDecimals?: number;
+  level2RiskScore?: number;
+  level2SizeMultiplier?: number;
 }
 
 export interface ExplanationRecord {
@@ -285,6 +289,7 @@ export interface ExplanationRecord {
   qualityScore: number;
   tradeScore: number;
   combinedScore: number;
+  level2RiskScore?: number;
   sizeMultiplier: number;
   decision: 'BUY' | 'REJECT';
   stageFailed?: string;

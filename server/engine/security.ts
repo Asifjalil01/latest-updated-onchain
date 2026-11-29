@@ -49,10 +49,18 @@ export function evaluateSecurityRules(
 
   // Source 1: On-chain RPC inspection (REQUIRED)
   if (!onChain) {
-    reasons.push('On-chain token inspection unavailable (fail closed)');
+    reasons.push('On-chain token inspection unavailable (UNKNOWN - hold candidate)');
     criticalFlags.push('ONCHAIN_UNAVAILABLE');
   } else {
     sourcesAgreed += 1;
+    if (
+      onChain.programId &&
+      onChain.programId !== 'TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA' &&
+      onChain.programId !== 'TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb'
+    ) {
+      reasons.push(`Untrusted mint program owner (${onChain.programId})`);
+      criticalFlags.push('INVALID_MINT_PROGRAM_OWNER');
+    }
     if (!onChain.mintAuthorityRevoked) {
       reasons.push('Mint authority is NOT revoked');
       criticalFlags.push('MINT_AUTHORITY_ACTIVE');
@@ -66,6 +74,11 @@ export function evaluateSecurityRules(
         `Disallowed Token-2022 extensions: ${onChain.disallowedExtensions.join(', ')}`
       );
       criticalFlags.push('TOKEN2022_RESTRICTED_EXTENSION');
+    }
+    if (onChain.warningReasons && onChain.warningReasons.length > 0) {
+      for (const w of onChain.warningReasons) {
+        warnings.push(w);
+      }
     }
   }
 
@@ -313,6 +326,8 @@ export function evaluateSecurityRules(
     mintAuthorityRevoked: onChain?.mintAuthorityRevoked ?? null,
     freezeAuthorityRevoked: onChain?.freezeAuthorityRevoked ?? null,
     token2022DisallowedExtensions: onChain?.disallowedExtensions ?? [],
+    token2022WarningExtensions: onChain?.warningExtensions ?? [],
+    token2022TransferFeeBps: onChain?.transferFeeBps ?? null,
     rugCheckScore: rugCheck?.normalizedRiskScore ?? null,
     rugCheckRisks: rugCheck?.riskNames ?? [],
     lpLockedOrBurnedPct: rugCheck?.lpLockedOrBurnedPct ?? null,

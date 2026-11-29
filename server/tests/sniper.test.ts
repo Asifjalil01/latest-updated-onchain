@@ -4381,6 +4381,354 @@ test('v1.45.7: Paper buy prefers live Jupiter price over lagged DexScreener on S
   }
 });
 
+test('v1.45.8: Pulse tab does not auto-discover while stopped, slots-full clears searched coins & pauses discovery, and slot-free triggers fresh scan', async () => {
+  const uiSrc = fs.readFileSync(path.join(process.cwd(), 'src/components/views/PythonSniperView.tsx'), 'utf-8');
+  assert.equal(uiSrc.includes("fetchPulseSignals(activeTab === 'pulse')"), false, 'Opening Pulse tab must not auto-trigger discover scans');
+  assert.ok(uiSrc.includes('fetchPulseSignals(false)'), 'Pulse polling effect should only read buffered signals until Start or manual Scan');
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sniper-v1458-'));
+  try {
+    const mgr = new SniperManager({ baseDir: tmpDir, startTimers: false });
+    mgr.updateSettings({
+      mode: 'paper',
+      smart_money_scan_mode: 'pulse_only',
+      max_open_positions: 2,
+      pulse_stage: 'both',
+      pulse_auto_buy: true,
+      pulse_auto_find: true,
+    });
+    const nowMs = Date.now();
+    (mgr as any).running = true;
+    (mgr as any).pulseSignalsBuffer = [
+      {
+        id: 'pls_old1',
+        mint: 'PulseOldCoin1111111111111111111111111111111',
+        symbol: 'OLD1',
+        name: 'Old One',
+        stage: 'stage2',
+        source: 'Photon/Axiom Stage 2 · 60% Curve',
+        dexId: 'pumpfun',
+        curvePct: 60.0,
+        realSol: 51.0,
+        liquidityUsd: 11500,
+        buys5m: 35,
+        sells5m: 10,
+        priceChange5m: 90,
+        volume5m: 5000,
+        riskScore: 10,
+        timestamp: '10:49:00 am',
+        status: 'AUTO_BUY',
+        tsMs: nowMs,
+        pair: { baseToken: { address: 'PulseOldCoin1111111111111111111111111111111', symbol: 'OLD1' }, dexId: 'pumpfun', priceUsd: '0.000014', pairCreatedAt: nowMs - 5 * 60_000, liquidity: { usd: 11500 }, txns: { m5: { buys: 35, sells: 10 } } },
+      },
+    ];
+
+    // Simulate 2/2 open positions (slots full)
+    const statePath = path.join(tmpDir, 'state.json');
+    fs.writeFileSync(
+      statePath,
+      JSON.stringify({
+        mode: 'paper',
+        positions: {
+          PosMintOne111111111111111111111111111111111: { symbol: 'P1', entry_price: 0.00001, qty: 100, cost: 1 },
+          PosMintTwo222222222222222222222222222222222: { symbol: 'P2', entry_price: 0.00001, qty: 100, cost: 1 },
+        },
+      }),
+      'utf-8'
+    );
+
+    const fullView = mgr.getPulseSignals();
+    assert.equal(fullView.slotsFull, true);
+    assert.equal(fullView.signals.length, 0, 'Expected searched Pulse coins to clear when all slots are full');
+    const feedWhenFull = mgr.getPumpPortalFeed();
+    assert.equal(feedWhenFull.pulse_signals.length, 0, 'Expected empty Pulse feed while slots are full');
+
+    // Non-forced discoverPulseSignals should also skip while slots are full
+    const skippedDisc = await mgr.discoverPulseSignals({ silent: true });
+    assert.equal(skippedDisc.added, 0);
+
+    // Free 1 slot (1/2 open) and verify syncPulseSlotState clears & triggers a fresh discoverPulseSignals({ force: true })
+    let freshDiscoverCalls = 0;
+    (mgr as any).discoverPulseSignals = async (opts?: any) => {
+      if (opts?.force) freshDiscoverCalls += 1;
+      return { ok: true, added: 0, total: 0, signals: [] };
+    };
+    fs.writeFileSync(
+      statePath,
+      JSON.stringify({
+        mode: 'paper',
+        positions: {
+          PosMintOne111111111111111111111111111111111: { symbol: 'P1', entry_price: 0.00001, qty: 100, cost: 1 },
+        },
+      }),
+      'utf-8'
+    );
+    const freedState = mgr.syncPulseSlotState(undefined, { allowAutoDiscover: true });
+    assert.equal(freedState.full, false);
+    assert.equal(freedState.triggeredFreshDiscover, true, 'Expected freeing a slot to trigger an immediate fresh search');
+    assert.equal(freshDiscoverCalls, 1);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('v1.45.9: Level 1 Token-2022/UNKNOWN mandatory security & Level 2 7-factor risk scoring across Python and TypeScript engines', async () => {
+  const { classifyToken2022Extensions } = await import('../providers/rpcPool');
+  const { evaluateSecurityRules } = await import('../engine/security');
+  const { evaluateHardFilters } = await import('../engine/filters');
+  const { scoreCandidate } = await import('../engine/scoring');
+  const { DEFAULT_SETTINGS } = await import('../config/defaults');
+
+  const TOKEN_2022_ID = 'TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb';
+  const SPL_TOKEN_ID = 'TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA';
+
+  // 1. TypeScript classifyToken2022Extensions 3-tier matrix
+  const t22PermDel = classifyToken2022Extensions(
+    [{ extension: 'permanentDelegate', state: { delegate: 'BadAuth111' } }],
+    TOKEN_2022_ID
+  );
+  assert.equal(t22PermDel.passed, false);
+  assert.ok(t22PermDel.disallowedExtensions.includes('permanentDelegate'));
+
+  const t22Pausable = classifyToken2022Extensions(
+    [{ extension: 'pausable', state: { paused: false } }],
+    TOKEN_2022_ID
+  );
+  assert.equal(t22Pausable.passed, false);
+  assert.ok(t22Pausable.disallowedExtensions.includes('pausable'));
+
+  const t22FrozenDefault = classifyToken2022Extensions(
+    [{ extension: 'defaultAccountState', state: { state: 'frozen' } }],
+    TOKEN_2022_ID
+  );
+  assert.equal(t22FrozenDefault.passed, false);
+  assert.ok(t22FrozenDefault.disallowedExtensions.includes('defaultAccountState'));
+
+  const t22Hook = classifyToken2022Extensions(
+    [{ extension: 'transferHook', state: { programId: 'HookProg111' } }],
+    TOKEN_2022_ID
+  );
+  assert.equal(t22Hook.passed, false);
+  assert.ok(t22Hook.disallowedExtensions.includes('transferHook'));
+
+  const t22HighFee = classifyToken2022Extensions(
+    [{ extension: 'transferFeeConfig', state: { newerTransferFee: { transferFeeBasisPoints: 500 }, transferFeeConfigAuthority: null } }],
+    TOKEN_2022_ID
+  );
+  assert.equal(t22HighFee.passed, false);
+
+  const t22ActiveFeeAuth = classifyToken2022Extensions(
+    [{ extension: 'transferFeeConfig', state: { newerTransferFee: { transferFeeBasisPoints: 50 }, transferFeeConfigAuthority: 'DevFeeAuth111' } }],
+    TOKEN_2022_ID
+  );
+  assert.equal(t22ActiveFeeAuth.passed, false);
+
+  const t22ReviewOk = classifyToken2022Extensions(
+    [
+      { extension: 'metadataPointer', state: { metadataAddress: 'Meta111' } },
+      { extension: 'transferFeeConfig', state: { newerTransferFee: { transferFeeBasisPoints: 100 }, transferFeeConfigAuthority: null } },
+      { extension: 'mintCloseAuthority', state: { closeAuthority: 'CloseAuth111' } },
+    ],
+    TOKEN_2022_ID
+  );
+  assert.equal(t22ReviewOk.passed, true);
+  assert.deepEqual(t22ReviewOk.disallowedExtensions, []);
+  assert.ok(t22ReviewOk.warningExtensions.includes('transferFeeConfig'));
+  assert.ok(t22ReviewOk.warningExtensions.includes('mintCloseAuthority'));
+  assert.equal(t22ReviewOk.transferFeeBps, 100);
+
+  // TypeScript SecurityReport + scoreCandidate Level 2 scoring
+  const now = 1_760_000_000_000;
+  const goodToken = {
+    mint: 'GoodToken1111111111111111111111111111111111',
+    symbol: 'GOOD',
+    name: 'Good Coin',
+    source: 'dexscreener' as const,
+    dex: 'raydium',
+    pairAddress: 'PairGood111',
+    poolCreatedAtMs: now - 120 * 60_000,
+    priceUsd: 0.2,
+    priceSol: 0.001,
+    liquidityUsd: 190_000,
+    volume24hUsd: 420_000,
+    fdvUsd: 1_000_000,
+    txCount24h: 1400,
+    buys24h: 920,
+    sells24h: 480,
+    uniqueTraders24h: 450,
+    priceChange1hPct: 24,
+    priceChange24hPct: 35,
+    buys5m: 65,
+    sells5m: 20,
+    rawUpdatedAtMs: now,
+  };
+  const filterRes = evaluateHardFilters(goodToken, DEFAULT_SETTINGS, 0.3, now);
+  const tsSecReport = evaluateSecurityRules(
+    {
+      onChain: {
+        mint: goodToken.mint,
+        decimals: 6,
+        programId: TOKEN_2022_ID,
+        isToken2022: true,
+        mintAuthorityRevoked: true,
+        freezeAuthorityRevoked: true,
+        disallowedExtensions: [],
+        warningExtensions: t22ReviewOk.warningExtensions,
+        warningReasons: t22ReviewOk.warningReasons,
+        transferFeeBps: t22ReviewOk.transferFeeBps,
+        supplyUi: 1_000_000,
+        top10HoldersPct: 31,
+        singleMaxHolderPct: 9.5,
+        holders: [],
+      },
+      rugCheck: {
+        available: true,
+        normalizedRiskScore: 15,
+        rugged: false,
+        lpLockedOrBurnedPct: 95,
+        riskNames: [],
+        criticalRisks: [],
+        creator: 'Creator111',
+      },
+      sellRouteExists: true,
+      sellQuoteImpactPct: 0.5,
+      sybilResult: {
+        inspectedCount: 10,
+        freshWalletCount: 2,
+        maxSharedCount: 2,
+        sharedFunder: 'Funder111',
+      },
+      creatorHistory: {
+        creatorAddress: 'Creator111',
+        launchCount: 4,
+        ruggedCount: 0,
+        fastestRugMinutes: null,
+        flaggedByRugCheckRisk: false,
+        ruggedMints: [],
+      },
+    },
+    DEFAULT_SETTINGS
+  );
+  assert.equal(tsSecReport.passed, true, `Expected TS Level 1 to pass with warnings only: ${tsSecReport.reasons.join('; ')}`);
+  assert.ok((tsSecReport.token2022WarningExtensions ?? []).includes('mintCloseAuthority'));
+  const tsScored = scoreCandidate({ token: goodToken, filterResult: filterRes, securityReport: tsSecReport, settings: DEFAULT_SETTINGS, nowMs: now });
+  assert.equal(tsScored.decision, 'BUY', `Expected BUY decision, got ${tsScored.reasons.join('; ')}`);
+  assert.ok((tsScored.level2RiskScore ?? 0) >= 40, `Expected elevated Level 2 risk score >= 40, got ${tsScored.level2RiskScore}`);
+  assert.ok(tsScored.sizeMultiplier < 0.7, `Expected Level 2 defensive size reduction below 0.7, got ${tsScored.sizeMultiplier}`);
+
+  // Missing onChain triggers UNKNOWN fail-closed flag
+  const tsUnknown = evaluateSecurityRules(
+    { onChain: null, rugCheck: null, sellRouteExists: true, sellQuoteImpactPct: 0.5 },
+    DEFAULT_SETTINGS
+  );
+  assert.equal(tsUnknown.passed, false);
+  assert.ok(tsUnknown.criticalFlags.includes('ONCHAIN_UNAVAILABLE'));
+
+  // 2. Python Level 1 (Token-2022 + UNKNOWN hold) + Level 2 (7-factor risk scoring, ranking, sizing) + Phase 3 latency benchmark
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sniper-v1459-'));
+  try {
+    const pyScript = [
+      'import sys, types, json, time, os',
+      'req = types.ModuleType("requests")',
+      'class DummySess:',
+      '    def get(self, *a, **k): raise RuntimeError("no net")',
+      '    def post(self, *a, **k): raise RuntimeError("no net")',
+      'req.Session = lambda: DummySess()',
+      'sys.modules["requests"] = req',
+      'sys.path.insert(0, os.path.abspath("sniper"))',
+      'import bot',
+      'bot._base_dir = lambda: ' + JSON.stringify(tmpDir),
+      'bot.log = lambda *a, **k: None',
+      `SPL_ID = "${SPL_TOKEN_ID}"`,
+      `T22_ID = "${TOKEN_2022_ID}"`,
+      // Token-2022 policy tests
+      't_perm = bot.evaluate_token2022_security([{"extension": "permanentDelegate", "state": {"delegate": "Bad1"}}], owner_program=T22_ID)',
+      't_pause = bot.evaluate_token2022_security([{"extension": "pausable", "state": {}}], owner_program=T22_ID)',
+      't_froz = bot.evaluate_token2022_security([{"extension": "defaultAccountState", "state": {"state": "Frozen"}}], owner_program=T22_ID)',
+      't_hook = bot.evaluate_token2022_security([{"extension": "transferHook", "state": {"programId": "Hook111"}}], owner_program=T22_ID)',
+      't_bad_prog = bot.evaluate_token2022_security([], owner_program="FakeProg11111111111111111111111111111111111")',
+      't_warn = bot.evaluate_token2022_security([{"extension": "metadataPointer", "state": {}}, {"extension": "transferFeeConfig", "state": {"newerTransferFee": {"transferFeeBasisPoints": 100}, "transferFeeConfigAuthority": None}}, {"extension": "mintCloseAuthority", "state": {"closeAuthority": "Close1"}}], owner_program=T22_ID)',
+      // UNKNOWN RPC hold even when pulse_strict_rugcheck=False
+      'now_ms = int(time.time() * 1000)',
+      'm_unk = "UnknownRpcMint11111111111111111111111111111"',
+      'bot._rpc_mint_account_info = lambda *a, **k: None',
+      'bot._fetch_rugcheck_report = lambda *a, **k: {"score_normalised": 5, "risks": [], "insiderNetworks": [], "topHolders": []}',
+      'bot._check_sell_route = lambda *a, **k: (True, "ok")',
+      'bot.get_json = lambda *a, **k: None',
+      'bot._ORIG_GET_JSON = bot.get_json',
+      'cfg_pulse = {**bot.CONFIG, "mode": "paper", "smart_money_scan_mode": "pulse_only", "pulse_strict_rugcheck": False, "pulse_trade_size_usd": 2.0, "pulse_conviction_sizing": False}',
+      'pair_unk = {"baseToken": {"address": m_unk, "symbol": "UNK"}, "dexId": "pumpswap", "priceUsd": "0.001", "liquidity": {"usd": 30000}, "txns": {"m5": {"buys": 30, "sells": 5}}, "_pulse_signal": {"mint": m_unk, "stage": "stage3", "riskScore": 5}}',
+      'ok_unk, why_unk = bot.hard_rug_check(m_unk, cfg_pulse, 180.0, pair=pair_unk)',
+      'unk_transient = bot._is_transient_rug_error(why_unk)',
+      // Good clean coin vs borderline Level 2 warning coin ranking + defensive sizing
+      'm_clean = "CleanMint1111111111111111111111111111111111"',
+      'm_warn = "WarnMint22222222222222222222222222222222222"',
+      'def mock_rpc(m, cfg=None):',
+      '    if m == m_warn:',
+      '        return {"mint_auth": None, "freeze_auth": None, "decimals": 6, "supply_ui": 1_000_000.0, "owner_program": T22_ID, "is_token2022": True, "disallowed_extensions": [], "disallowed_reasons": [], "token2022_warnings": t_warn["warnings"], "token2022_warning_extensions": t_warn["warning_extensions"], "token2022_transfer_fee_bps": t_warn["transfer_fee_bps"]}',
+      '    return {"mint_auth": None, "freeze_auth": None, "decimals": 6, "supply_ui": 1_000_000.0, "owner_program": SPL_ID, "is_token2022": False, "disallowed_extensions": [], "disallowed_reasons": [], "token2022_warnings": [], "token2022_warning_extensions": [], "token2022_transfer_fee_bps": None}',
+      'bot._rpc_mint_account_info = mock_rpc',
+      'bot._resolve_creator_via_rpc = lambda *a, **k: ""',
+      'bot._analyze_sybil_details = lambda *a, **k: {"shared_cnt": 0, "shared_funder": None, "dev_shared_funder": None, "fresh_cnt": 0, "fresh_pct": 0.0}',
+      'bot._evaluate_sol_regime = lambda c: {"action": "ok", "size_mult": 1.0}',
+      'bot._evaluate_streak_throttle = lambda a, c: {"action": "ok", "size_mult": 1.0}',
+      'bot.get_sol_price_usd = lambda *a, **k: (150.0, time.time())',
+      'bot._rug_cache.clear()',
+      'bot._ws_pulse_signals.clear()',
+      'bot._pulse_pairs.clear()',
+      'bot._prefetched_rugcheck[m_clean] = (time.time(), {"score_normalised": 6, "risks": [], "insiderNetworks": [], "topHolders": [{"address": "H1", "owner": "O1", "pct": 5.0}]})',
+      'bot._prefetched_rugcheck[m_warn] = (time.time(), {"score_normalised": 38, "risks": [], "insiderNetworks": [], "topHolders": [{"address": "H2", "owner": "O2", "pct": 14.0}, {"address": "H3", "owner": "O3", "pct": 17.0}]})',
+      'pair_clean = {"baseToken": {"address": m_clean, "symbol": "CLN"}, "dexId": "pumpswap", "pairAddress": "P_CLN", "priceUsd": "0.002", "pairCreatedAt": now_ms - 5 * 60000, "liquidity": {"usd": 45000}, "volume": {"m5": 18000}, "txns": {"m5": {"buys": 55, "sells": 12}}, "_pumpportal": {"curve_pct": 100.0, "real_sol": 90.0, "migrated": True, "unique_traders_5m": 25}, "_pulse_signal": {"mint": m_clean, "symbol": "CLN", "stage": "stage3", "source": "Axiom Stage 3", "riskScore": 6, "status": "AUTO_BUY"}}',
+      'pair_warn = {"baseToken": {"address": m_warn, "symbol": "WRN"}, "dexId": "pumpswap", "pairAddress": "P_WRN", "priceUsd": "0.002", "pairCreatedAt": now_ms - 5 * 60000, "liquidity": {"usd": 22000}, "volume": {"m5": 2000}, "txns": {"m5": {"buys": 18, "sells": 15}}, "_pumpportal": {"curve_pct": 100.0, "real_sol": 85.0, "migrated": True, "unique_traders_5m": 12}, "_creator_stats": {"prior_launches": 3, "rugged_count": 0}, "_pulse_signal": {"mint": m_warn, "symbol": "WRN", "stage": "stage3", "source": "Axiom Stage 3", "riskScore": 36, "status": "AUTO_BUY"}}',
+      'ok_clean, _ = bot.hard_rug_check(m_clean, cfg_pulse, 300.0, pair=pair_clean)',
+      'ok_warn, _ = bot.hard_rug_check(m_warn, cfg_pulse, 300.0, pair=pair_warn)',
+      'sc_clean = bot.score_candidate(pair_clean, cfg_pulse, now_ms)',
+      'sc_warn = bot.score_candidate(pair_warn, cfg_pulse, now_ms)',
+      'bot._ws_pulse_signals[m_clean] = pair_clean["_pulse_signal"]',
+      'bot._pulse_pairs[m_clean] = pair_clean',
+      'bot._ws_pulse_signals[m_warn] = pair_warn["_pulse_signal"]',
+      'bot._pulse_pairs[m_warn] = pair_warn',
+      'bot.get_json = lambda url, **k: [pair_clean, pair_warn] if "tokens/v1/solana" in url else None',
+      'bot._ORIG_GET_JSON = bot.get_json',
+      'bot.fetch_candidate_mints = lambda c: [m_clean, m_warn]',
+      'acct = bot.TradingAccount(cfg_pulse, mode="paper")',
+      'bot.scan_and_buy(acct, cfg_pulse)',
+      'cost_clean = (acct.state["positions"].get(m_clean) or {}).get("cost")',
+      'cost_warn = (acct.state["positions"].get(m_warn) or {}).get("cost")',
+      'l2_warn_score = (acct.state["positions"].get(m_warn) or {}).get("level2_risk_score")',
+      // Latency check: 100 classifications + 100 Level 2 evaluations < 0.08s
+      't0 = time.time()',
+      'for _ in range(100):',
+      '    bot.evaluate_token2022_security([{"extension": "metadataPointer", "state": {}}, {"extension": "mintCloseAuthority", "state": {"closeAuthority": "C1"}}], owner_program=T22_ID)',
+      '    bot.evaluate_level2_risk(pair_warn, cfg_pulse, age_s=300.0)',
+      'bench_ms = round((time.time() - t0) * 1000.0, 2)',
+      'print(json.dumps({"t_perm": t_perm["ok"], "t_pause": t_pause["ok"], "t_froz": t_froz["ok"], "t_hook": t_hook["ok"], "t_bad_prog": t_bad_prog["ok"], "t_warn_ok": t_warn["ok"], "t_warn_exts": t_warn["warning_extensions"], "ok_unk": ok_unk, "unk_transient": unk_transient, "ok_clean": ok_clean, "ok_warn": ok_warn, "sc_clean": sc_clean, "sc_warn": sc_warn, "cost_clean": cost_clean, "cost_warn": cost_warn, "l2_warn_score": l2_warn_score, "bench_ms": bench_ms}))',
+    ].join('\n');
+
+    const rawPy = execFileSync('python3', ['-c', pyScript], { encoding: 'utf-8' });
+    const pyOut = JSON.parse(rawPy.trim().split('\n').pop() || '{}');
+    assert.equal(pyOut.t_perm, false);
+    assert.equal(pyOut.t_pause, false);
+    assert.equal(pyOut.t_froz, false);
+    assert.equal(pyOut.t_hook, false);
+    assert.equal(pyOut.t_bad_prog, false);
+    assert.equal(pyOut.t_warn_ok, true);
+    assert.ok(pyOut.t_warn_exts.includes('transferFeeConfig'));
+    assert.ok(pyOut.t_warn_exts.includes('mintCloseAuthority'));
+    assert.equal(pyOut.ok_unk, false);
+    assert.equal(pyOut.unk_transient, true);
+    assert.equal(pyOut.ok_clean, true);
+    assert.equal(pyOut.ok_warn, true);
+    assert.ok(pyOut.sc_clean > pyOut.sc_warn, `Expected clean coin rank (${pyOut.sc_clean}) > warning coin (${pyOut.sc_warn})`);
+    assert.ok(Math.abs((pyOut.cost_clean ?? 0) - 2.0) < 0.01, `Expected clean coin exact $2.00 Pulse size, got ${pyOut.cost_clean}`);
+    assert.ok((pyOut.cost_warn ?? 99) < 2.0, `Expected elevated Level 2 risk coin to trade smaller than $2.00, got ${pyOut.cost_warn}`);
+    assert.ok((pyOut.l2_warn_score ?? 0) > 35, `Expected saved level2_risk_score > 35, got ${pyOut.l2_warn_score}`);
+    assert.ok(pyOut.bench_ms < 80, `Expected 100 Level 1+2 evaluations < 80ms, took ${pyOut.bench_ms}ms`);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
 
 
 

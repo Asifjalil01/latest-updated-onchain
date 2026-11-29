@@ -372,9 +372,16 @@ export class SniperManager {
               settings.pulse_auto_find !== false);
           const pulseRefreshMs = Math.max(
             5_000,
-            Math.min(300_000, Number(settings.pulse_refresh_interval_sec ?? 10) * 1000)
+            Math.min(300_000, Number(settings.pulse_refresh_interval_sec ?? 5) * 1000)
           );
-          if (pulseAutoFind && !this.pulseDiscoverInFlight && now - this.lastPulseDiscoverAtMs >= pulseRefreshMs) {
+          const pulseSlotState = this.syncPulseSlotState(settings, { allowAutoDiscover: pulseAutoFind });
+          if (
+            pulseAutoFind &&
+            !pulseSlotState.full &&
+            !pulseSlotState.triggeredFreshDiscover &&
+            !this.pulseDiscoverInFlight &&
+            now - this.lastPulseDiscoverAtMs >= pulseRefreshMs
+          ) {
             void this.discoverPulseSignals({ silent: true });
           }
 
@@ -405,12 +412,19 @@ export class SniperManager {
             );
           } else if (scanMode === 'pulse_only' && now - lastAlphaLog >= 25_000) {
             lastAlphaLog = now;
-            const readyCnt = this.pulseSignalsBuffer.filter((s) => s.status !== 'SKIPPED').length;
-            const stageTxt = String(settings.pulse_stage || 'both');
-            this.appendLog(
-              'INFO',
-              `[Pulse] Photon/Axiom/GMGN Stage ${stageTxt === 'stage2' ? '2 (About to Graduate)' : stageTxt === 'stage3' ? '3 (Migrated)' : '2 & 3'} active (${readyCnt} signal(s), refresh ${Math.round(pulseRefreshMs / 1000)}s)...`
-            );
+            if (pulseSlotState.full) {
+              this.appendLog(
+                'INFO',
+                `[Pulse] Slots full (${pulseSlotState.openCount}/${pulseSlotState.maxPositions}) — cleared Pulse coin list and waiting for a free slot...`
+              );
+            } else {
+              const readyCnt = this.pulseSignalsBuffer.filter((s) => s.status !== 'SKIPPED').length;
+              const stageTxt = String(settings.pulse_stage || 'both');
+              this.appendLog(
+                'INFO',
+                `[Pulse] Photon/Axiom/GMGN Stage ${stageTxt === 'stage2' ? '2 (About to Graduate)' : stageTxt === 'stage3' ? '3 (Migrated)' : '2 & 3'} active (${readyCnt} signal(s), refresh ${Math.round(pulseRefreshMs / 1000)}s)...`
+              );
+            }
           }
         }
       }, 2_000);
@@ -1441,12 +1455,26 @@ export class SniperManager {
       }
       void this.discoverAlphaSignals({ silent: true });
     }
+    this.pulseWasSlotsFull = false;
+    this.clearPulseSignals(true);
+    this.lastPulseDiscoverAtMs = 0;
+    const startPulseSlotState = this.isPulseSlotsFull(settings);
     if (startScanMode === 'pulse_only') {
       const stageTxt = String(settings.pulse_stage || 'both');
       this.appendLog(
         'INFO',
         `[Pulse] Strategy locked to PHOTON / AXIOM / GMGN PULSE (${stageTxt === 'stage2' ? 'Stage 2 Only · About to Graduate' : stageTxt === 'stage3' ? 'Stage 3 Only · Migrated' : 'Stage 2 + Stage 3'}) — follows Pulse settings independently of Sniper & Whales.`
       );
+      if (startPulseSlotState.full) {
+        this.pulseWasSlotsFull = true;
+        this.appendLog(
+          'INFO',
+          `[Pulse] Slots full (${startPulseSlotState.openCount}/${startPulseSlotState.maxPositions}) — waiting for a free slot before searching coins.`
+        );
+      } else {
+        void this.discoverPulseSignals({ silent: true });
+      }
+    } else if (startScanMode === 'both' && settings.pulse_auto_find !== false && !startPulseSlotState.full) {
       void this.discoverPulseSignals({ silent: true });
     }
 
@@ -1495,6 +1523,9 @@ export class SniperManager {
     this.startedAtMs = null;
     this.process = null;
     this.activeRunId = null;
+    this.pulseWasSlotsFull = false;
+    this.clearPulseSignals(true);
+    this.lastPulseDiscoverAtMs = 0;
     if (this.orchestrator && this.orchestrator.getStatusSnapshot().runState === 'stopped') {
       this.orchestrator.pumpPortal.stop();
     }
@@ -2367,6 +2398,89 @@ export class SniperManager {
     pair?: any;
   }> = [];
   private pulseStage3PeakByMint = new Map<string, number>();
+  private pulseWasSlotsFull = false;
+
+  public isPulseSlotsFull(settingsOverride?: Record<string, any>): {
+    full: boolean;
+    openCount: number;
+    maxPositions: number;
+  } {
+    const settings = settingsOverride || this.readSettings();
+    const maxPositions = isPyOptionEnabled(settings, 'max_open_positions', true)
+      ? Math.max(0, Number(settings.max_open_positions ?? 3) || 0)
+      : 0;
+    if (maxPositions <= 0) {
+      return { full: false, openCount: 0, maxPositions: 0 };
+    }
+    const mode = this.getMode(settings);
+    const { stateFile } = getSniperFilePaths(mode, this.baseDir);
+    let openCount = 0;
+    if (fs.existsSync(stateFile)) {
+      try {
+        const parsed = JSON.parse(fs.readFileSync(stateFile, 'utf-8'));
+        const positions = parsed?.positions && typeof parsed.positions === 'object' ? parsed.positions : {};
+        const nowMs = Date.now();
+        for (const mint of Object.keys(positions)) {
+          const deletedAt = this.recentlyDeletedMints.get(mint);
+          if (deletedAt && nowMs - deletedAt <= 30_000) continue;
+          openCount += 1;
+        }
+      } catch {}
+    }
+    return { full: openCount >= maxPositions, openCount, maxPositions };
+  }
+
+  public clearPulseSignals(preserveManual = true): number {
+    const before = this.pulseSignalsBuffer.length;
+    this.pulseSignalsBuffer = preserveManual
+      ? this.pulseSignalsBuffer.filter((s) => this.manualPulseBuys.has(s.mint))
+      : [];
+    if (!preserveManual || this.pulseSignalsBuffer.length === 0) {
+      this.pulseStage3PeakByMint.clear();
+    }
+    return before - this.pulseSignalsBuffer.length;
+  }
+
+  public syncPulseSlotState(
+    settingsOverride?: Record<string, any>,
+    options?: { allowAutoDiscover?: boolean }
+  ): { full: boolean; openCount: number; maxPositions: number; triggeredFreshDiscover: boolean } {
+    if (!this.running) {
+      return { full: false, openCount: 0, maxPositions: 0, triggeredFreshDiscover: false };
+    }
+    const settings = settingsOverride || this.readSettings();
+    const slotInfo = this.isPulseSlotsFull(settings);
+    if (slotInfo.full) {
+      this.clearPulseSignals(true);
+      if (!this.pulseWasSlotsFull) {
+        this.pulseWasSlotsFull = true;
+        this.appendLog(
+          'INFO',
+          `[Pulse] Slots full (${slotInfo.openCount}/${slotInfo.maxPositions}) — cleared searched coins and waiting for a free slot.`
+        );
+      }
+      return { ...slotInfo, triggeredFreshDiscover: false };
+    }
+    let triggeredFreshDiscover = false;
+    if (this.pulseWasSlotsFull) {
+      this.pulseWasSlotsFull = false;
+      this.clearPulseSignals(true);
+      this.lastPulseDiscoverAtMs = 0;
+      const scanMode = String(settings.smart_money_scan_mode || 'both').trim().toLowerCase();
+      const autoAllowed =
+        options?.allowAutoDiscover ??
+        (scanMode === 'pulse_only' || (scanMode === 'both' && settings.pulse_auto_find !== false));
+      this.appendLog(
+        'INFO',
+        `[Pulse] Slot freed (${slotInfo.openCount}/${slotInfo.maxPositions}) — cleared old signals and searching fresh coins.`
+      );
+      if (autoAllowed && !this.pulseDiscoverInFlight) {
+        triggeredFreshDiscover = true;
+        void this.discoverPulseSignals({ force: true, silent: true });
+      }
+    }
+    return { ...slotInfo, triggeredFreshDiscover };
+  }
 
   private isWithinPulseAgeWindow(pair: any, settings: Record<string, any>, nowMs = Date.now()): boolean {
     const created = Number(pair?.pairCreatedAt || 0);
@@ -2403,6 +2517,10 @@ export class SniperManager {
       5_000,
       Math.min(300_000, Number(settings.pulse_refresh_interval_sec ?? 5) * 1000)
     );
+    if (!options?.force && this.running && this.isPulseSlotsFull(settings).full) {
+      this.clearPulseSignals(true);
+      return { ok: true, added: 0, total: this.pulseSignalsBuffer.length, signals: this.pulseSignalsBuffer };
+    }
     if (!options?.force && (this.pulseDiscoverInFlight || now - this.lastPulseDiscoverAtMs < Math.min(refreshMs, 5_000))) {
       return { ok: true, added: 0, total: this.pulseSignalsBuffer.length, signals: this.pulseSignalsBuffer };
     }
@@ -3001,21 +3119,24 @@ export class SniperManager {
     const settings = this.readSettings();
     const scanMode = String(settings.smart_money_scan_mode || 'both').trim().toLowerCase();
     const nowMs = Date.now();
+    const slotState = this.syncPulseSlotState(settings, { allowAutoDiscover: false });
     this.pulseSignalsBuffer = this.pulseSignalsBuffer.filter(
       (s) =>
         this.manualPulseBuys.has(s.mint) ||
-        (this.matchesPulseStagePreference(s.stage, settings) &&
+        (!slotState.full &&
+          this.matchesPulseStagePreference(s.stage, settings) &&
           (!s.pair || this.isWithinPulseAgeWindow(s.pair, settings, nowMs)))
     );
     return {
       ok: true,
       signals: this.pulseSignalsBuffer.map(({ pair: _pair, ...rest }) => rest),
-      active: scanMode === 'pulse_only' || settings.pulse_auto_find !== false,
+      active: this.running && (scanMode === 'pulse_only' || settings.pulse_auto_find !== false),
+      slotsFull: slotState.full,
       stage: String(settings.pulse_stage || 'both'),
       autoFind: settings.pulse_auto_find !== false,
       autoBuy: settings.pulse_auto_buy !== false,
       jitoTipSol: Number(settings.pulse_jito_tip_sol ?? 0.0005) || 0.0005,
-      refreshSec: Number(settings.pulse_refresh_interval_sec ?? 10) || 10,
+      refreshSec: Number(settings.pulse_refresh_interval_sec ?? 5) || 5,
       scanMode,
       lastScanAtMs: this.lastPulseDiscoverAtMs || null,
     };
@@ -3218,13 +3339,15 @@ export class SniperManager {
           })
       : [];
 
+    const pulseSlotState = this.syncPulseSlotState(settings, { allowAutoDiscover: pulseActive });
     const pulseCutoff = nowMs - 90_000;
     const pulse_signals = pulseActive
       ? this.pulseSignalsBuffer
           .filter(
             (s) =>
               this.manualPulseBuys.has(s.mint) ||
-              ((s.status === 'AUTO_BUY' || s.status === 'READY') &&
+              (!pulseSlotState.full &&
+                (s.status === 'AUTO_BUY' || s.status === 'READY') &&
                 s.tsMs >= pulseCutoff &&
                 this.matchesPulseStagePreference(s.stage, settings) &&
                 (!s.pair || this.isWithinPulseAgeWindow(s.pair, settings, nowMs)))

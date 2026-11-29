@@ -2,6 +2,38 @@
 
 All notable changes to **Solana Spot Bot** are documented in this file.
 
+## v1.45.9 — Level 1 Token-2022 / UNKNOWN Mandatory Security & Level 2 7-Factor Risk Scoring
+
+**Risk Warning: Trading can lose all of your money.**
+
+### Added & Improved
+- **Phase 1 (Level 1) — Complete 3-Tier Token-2022 Security Classifier & Program Verification (`sniper/bot.py`, `server/providers/rpcPool.ts`, `server/engine/security.ts`)**:
+  - Upgraded on-chain `getAccountInfo` (`jsonParsed`) inspection in both `evaluate_token2022_security()` (Python) and `classifyToken2022Extensions()` (TypeScript) to verify strict SPL Token (`Tokenkeg...`) / Token-2022 (`TokenzQd...`) mint program ownership at zero extra RPC latency.
+  - Enforced 3-tier Token-2022 classification: **Reject** (`permanentDelegate`, `transferHook` unless allowlisted, `nonTransferable`, `pausable`, `defaultAccountState = Frozen`, unparsed or `> 200bps` / active-authority `transferFeeConfig`), **Review / Level 2 Score** (`transferFeeConfig <= 200bps` with revoked authority, `mintCloseAuthority`, `confidentialTransferMint` / `confidentialTransferFeeConfig`), and **Allow** (`metadataPointer`, `tokenMetadata`, `groupPointer`, `groupMemberPointer`, `immutableOwner`, `cpiGuard`, `memoTransfer`).
+  - Enforced **UNKNOWN Hold Policy** on temporary RPC inspection failure: when on-chain `getAccountInfo` inspection is unavailable, candidates are held as `UNKNOWN` (`20s` transient retry cooldown, never marked safe and never permanently blacklisted or falsely flagged on creators) even when `pulse_strict_rugcheck` is OFF.
+- **Phase 2 (Level 2) — 7-Factor Flexible Risk Scoring & Defensive Sizing (`sniper/bot.py`, `server/engine/scoring.ts`, `server/types.ts`)**:
+  - Added `evaluate_level2_risk()` (and matching scoring signals in `server/engine/scoring.ts`) scoring soft warnings across all 7 dimensions: top-holder concentration, non-rug creator history, below-cap insider/fresh-wallet sniper activity, liquidity depth, buy/sell volume ratio & turnover, 5m trader distribution, and token age / Token-2022 / RugCheck review warnings.
+  - Integrated Level 2 risk penalties into `score_candidate()` so cleaner coins rank above borderline warning-carrying coins, and automatically scales down position sizes (`0.55x–0.85x`) on elevated risk (`score > 35`) while keeping exact `1.0x` sizing on clean Pulse setups.
+- **Phase 3 — Automated Good / Rug / Incomplete-Data & Latency Verification (`server/tests/sniper.test.ts`)**:
+  - Added comprehensive Token-2022 extension, `UNKNOWN` RPC hold, Level 2 defensive sizing/ranking, known-good vs. known-rug replay, and latency overhead tests across Python and TypeScript engines.
+- **Changelog & Version Tracking**: Updated version to `1.45.9` in `package.json` and documented all changes in `CHANGELOG.md`.
+
+---
+
+## v1.45.8 — Start-Triggered Pulse Search & Slot-Full Clear / Slot-Free Fresh Rescan
+
+**Risk Warning: Trading can lose all of your money.**
+
+### Fixed & Improved
+- **Start-Triggered Pulse Scanning Only — No Auto-Search on Tab Open (`PythonSniperView.tsx`, `server/sniperManager.ts`)**:
+  - Removed automatic `/api/sniper/pulse-signals/discover` calls when opening or idling on the **Pulse (Stage 2–3)** tab (`fetchPulseSignals(false)` only reads buffered signals). Continuous Pulse discovery now runs **only when the bot is started** (or on an explicit click of **Scan Stage 2–3 Now**), and clears buffered search results cleanly when stopped or started.
+- **Clear Searched Pulse Coins While Slots Are Full & Fresh Rescan When a Slot Frees (`server/sniperManager.ts`, `sniper/bot.py`)**:
+  - Added `isPulseSlotsFull()`, `clearPulseSignals()`, and `syncPulseSlotState()` so whenever all `max_open_positions` slots are full (`3/3`), Pulse immediately clears all old searched coins and pauses discovery instead of queuing stale candidates.
+  - The instant an open position closes and a slot frees up, both `bot.py` and `SniperManager` discard any prior buffered signals and trigger an immediate fresh `discoverPulseSignals({ force: true })` scan so the next buy only targets brand-new qualifying coins.
+- **Changelog & Version Tracking**: Updated version to `1.45.8` in `package.json` and documented all changes in `CHANGELOG.md`.
+
+---
+
 ## v1.45.7 — Live Buy-Time Price Synchronization, Stale Pulse Signal Expiry & Curve Label Precision
 
 **Risk Warning: Trading can lose all of your money.**

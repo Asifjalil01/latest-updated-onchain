@@ -160,11 +160,65 @@ export function scoreCandidate(params: {
     tokenClass === 'high_risk_micro' && !settings.enforceMinScores && filterResult.passed && securityReport.passed
       ? 'meme'
       : tokenClass;
-  const effectiveMultiplier =
+  const baseMultiplier =
     effectiveClass === 'meme' && sizeMultiplier === 0 ? 0.4 : sizeMultiplier;
 
+  // Phase 2 — Level 2: 7-factor flexible risk score (influences risk score & position size without auto-rejecting warnings)
+  let level2RiskScore = 0;
+  const level2Warnings: string[] = [];
+  if (top10 >= 28) {
+    level2RiskScore += 12;
+    level2Warnings.push(`Top-10 holders ${top10.toFixed(1)}%`);
+  }
+  if ((securityReport.singleMaxHolderPct ?? 0) >= 12) {
+    level2RiskScore += 10;
+    level2Warnings.push(`Single holder ${(securityReport.singleMaxHolderPct ?? 0).toFixed(1)}%`);
+  }
+  if ((securityReport.creatorLaunchCount ?? 0) >= 3 && (securityReport.creatorRuggedCount ?? 0) === 0) {
+    level2RiskScore += 10;
+    level2Warnings.push(`Repeat creator (${securityReport.creatorLaunchCount} launches)`);
+  }
+  if ((securityReport.sybilClusterCount ?? 0) >= 2) {
+    level2RiskScore += 12;
+    level2Warnings.push(`Insider/Sybil cluster (${securityReport.sybilClusterCount})`);
+  }
+  if (token.liquidityUsd < 10_000) {
+    level2RiskScore += 14;
+    level2Warnings.push(`Shallow liquidity ($${Math.round(token.liquidityUsd)})`);
+  }
+  if (effectiveBuyFlow < 0.54) {
+    level2RiskScore += 10;
+    level2Warnings.push(`Weak buy ratio (${(effectiveBuyFlow * 100).toFixed(0)}%)`);
+  }
+  if (token.uniqueTraders24h < 25) {
+    level2RiskScore += 8;
+    level2Warnings.push(`Thin trader breadth (${token.uniqueTraders24h})`);
+  }
+  if (poolAgeMinutes < 2) {
+    level2RiskScore += 6;
+  }
+  const t22Warns = securityReport.token2022WarningExtensions ?? [];
+  if (t22Warns.includes('transferFeeConfig')) {
+    level2RiskScore += (securityReport.token2022TransferFeeBps ?? 0) > 50 ? 15 : 8;
+    level2Warnings.push(`Token-2022 transferFee (${securityReport.token2022TransferFeeBps ?? 0}bps)`);
+  }
+  if (t22Warns.includes('mintCloseAuthority')) {
+    level2RiskScore += 10;
+    level2Warnings.push('Token-2022 mintCloseAuthority');
+  }
+  if (t22Warns.includes('confidentialTransferMint') || t22Warns.includes('confidentialTransferFeeConfig')) {
+    level2RiskScore += 8;
+    level2Warnings.push('Token-2022 confidentialTransfer');
+  }
+  level2RiskScore = Math.max(0, Math.min(100, Math.round(level2RiskScore)));
+  const l2SizeFactor =
+    level2RiskScore <= 25 ? 1.0 : level2RiskScore <= 45 ? 0.85 : level2RiskScore <= 65 ? 0.7 : 0.55;
+  const effectiveMultiplier = Number((baseMultiplier * l2SizeFactor).toFixed(3));
+
   const reasons: string[] = [...filterResult.reasons, ...securityReport.reasons];
-  const warnings: string[] = [...filterResult.warnings, ...securityReport.warnings];
+  const warnings: string[] = Array.from(
+    new Set([...filterResult.warnings, ...securityReport.warnings, ...level2Warnings])
+  );
 
   if (!settings.enforceMinScores) {
     warnings.push('Min Quality / Trade Score gate disabled — score check bypassed');
@@ -203,6 +257,7 @@ export function scoreCandidate(params: {
     qualityScore,
     tradeScore,
     combinedScore: Math.round((qualityScore + tradeScore) / 2),
+    level2RiskScore,
     sizeMultiplier: effectiveMultiplier,
     decision: approved ? 'BUY' : 'REJECT',
     stageFailed: approved

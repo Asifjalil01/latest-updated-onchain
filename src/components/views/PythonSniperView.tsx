@@ -648,10 +648,10 @@ export function PythonSniperView() {
   }, [activeTab]);
 
   useEffect(() => {
-    void fetchPulseSignals(activeTab === 'pulse');
+    void fetchPulseSignals(false);
     const t = setInterval(() => {
-      void fetchPulseSignals(activeTab === 'pulse');
-    }, activeTab === 'pulse' ? 4000 : 8000);
+      void fetchPulseSignals(false);
+    }, activeTab === 'pulse' ? 3000 : 8000);
     return () => clearInterval(t);
   }, [activeTab]);
 

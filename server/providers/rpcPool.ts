@@ -29,6 +29,132 @@ const KNOWN_POOL_OR_BURN_OWNERS = new Set([
   '39azUYFWPz3VHgKCf3VChUwbpURdCHRxjWVowf5jUJjg', // Pump.fun migration
 ]);
 
+export const SAFE_TOKEN2022_EXTENSIONS = new Set([
+  'metadataPointer',
+  'tokenMetadata',
+  'groupPointer',
+  'groupMemberPointer',
+  'tokenGroup',
+  'tokenGroupMember',
+  'immutableOwner',
+  'cpiGuard',
+  'memoTransfer',
+]);
+
+export interface Token2022Classification {
+  passed: boolean;
+  isToken2022: boolean;
+  disallowedExtensions: string[];
+  disallowedReasons: string[];
+  warningExtensions: string[];
+  warningReasons: string[];
+  transferFeeBps: number | null;
+}
+
+export function classifyToken2022Extensions(
+  extensions: Array<{ extension?: string; state?: Record<string, unknown> } | string> | undefined,
+  ownerProgram?: string,
+  options?: { maxTransferFeeBps?: number; allowedHookPrograms?: string[] }
+): Token2022Classification {
+  const maxFeeBps = options?.maxTransferFeeBps ?? 200;
+  const allowedHooks = new Set(options?.allowedHookPrograms ?? []);
+  const splId = TOKEN_PROGRAM_ID.toBase58();
+  const t22Id = TOKEN_2022_PROGRAM_ID.toBase58();
+
+  const disallowedExtensions: string[] = [];
+  const disallowedReasons: string[] = [];
+  const warningExtensions: string[] = [];
+  const warningReasons: string[] = [];
+  let transferFeeBps: number | null = null;
+
+  if (ownerProgram && ownerProgram !== splId && ownerProgram !== t22Id) {
+    disallowedReasons.push(`Untrusted mint program owner (${ownerProgram.slice(0, 8)}...)`);
+  }
+
+  for (const rawExt of extensions ?? []) {
+    const extName = (typeof rawExt === 'string' ? rawExt : rawExt?.extension ?? '').trim();
+    const state =
+      typeof rawExt === 'object' && rawExt && rawExt.state && typeof rawExt.state === 'object'
+        ? rawExt.state
+        : null;
+    if (!extName) continue;
+
+    if (extName === 'permanentDelegate') {
+      if (!state || state.delegate !== null) {
+        disallowedExtensions.push(extName);
+        disallowedReasons.push('permanentDelegate (authority can transfer/burn holder tokens)');
+      }
+    } else if (extName === 'nonTransferable') {
+      disallowedExtensions.push(extName);
+      disallowedReasons.push('nonTransferable (tokens cannot be transferred)');
+    } else if (extName === 'pausable') {
+      disallowedExtensions.push(extName);
+      disallowedReasons.push('pausable (authority can pause token transfers)');
+    } else if (extName === 'transferHook') {
+      const hookProg = String(state?.programId ?? state?.hookProgramId ?? '').trim();
+      if (!hookProg || !allowedHooks.has(hookProg)) {
+        disallowedExtensions.push(extName);
+        disallowedReasons.push('transferHook (custom hook program can block sells)');
+      }
+    } else if (extName === 'defaultAccountState') {
+      const acctState = String(state?.state ?? state?.accountState ?? '').trim().toLowerCase();
+      if (acctState === 'frozen') {
+        disallowedExtensions.push(extName);
+        disallowedReasons.push('defaultAccountState(Frozen) (new accounts start frozen)');
+      }
+    } else if (extName === 'transferFeeConfig') {
+      if (!state) {
+        disallowedExtensions.push(extName);
+        disallowedReasons.push('transferFeeConfig (unparsed fee config)');
+        continue;
+      }
+      const newer = (state.newerTransferFee as Record<string, unknown> | undefined) ?? {};
+      const older = (state.olderTransferFee as Record<string, unknown> | undefined) ?? {};
+      const newerBps = Number(newer.transferFeeBasisPoints ?? state.transferFeeBasisPoints ?? 0) || 0;
+      const olderBps = Number(older.transferFeeBasisPoints ?? 0) || 0;
+      const effBps = Math.max(newerBps, olderBps);
+      transferFeeBps = effBps;
+      const feeAuth = state.transferFeeConfigAuthority;
+      const feeAuthActive =
+        Boolean(feeAuth) &&
+        !['11111111111111111111111111111111', 'null', 'None'].includes(String(feeAuth).trim());
+      if (effBps > maxFeeBps) {
+        disallowedExtensions.push(extName);
+        disallowedReasons.push(`transferFeeConfig (${effBps}bps > ${maxFeeBps}bps cap)`);
+      } else if (feeAuthActive) {
+        disallowedExtensions.push(extName);
+        disallowedReasons.push(`transferFeeConfig (active fee authority can hike ${effBps}bps fee)`);
+      } else if (effBps > 0) {
+        warningExtensions.push(extName);
+        warningReasons.push(`Token-2022 capped transfer fee (${effBps}bps)`);
+      }
+    } else if (extName === 'mintCloseAuthority') {
+      if (!state || state.closeAuthority !== null) {
+        warningExtensions.push(extName);
+        warningReasons.push('Token-2022 mintCloseAuthority active');
+      }
+    } else if (extName === 'confidentialTransferMint' || extName === 'confidentialTransferFeeConfig') {
+      warningExtensions.push(extName);
+      warningReasons.push(`Token-2022 ${extName} review flag`);
+    } else if (SAFE_TOKEN2022_EXTENSIONS.has(extName)) {
+      continue;
+    } else {
+      warningExtensions.push(extName);
+      warningReasons.push(`Token-2022 extension ${extName}`);
+    }
+  }
+
+  return {
+    passed: disallowedReasons.length === 0,
+    isToken2022: ownerProgram === t22Id || (extensions?.length ?? 0) > 0,
+    disallowedExtensions: Array.from(new Set(disallowedExtensions)),
+    disallowedReasons: Array.from(new Set(disallowedReasons)),
+    warningExtensions: Array.from(new Set(warningExtensions)),
+    warningReasons: Array.from(new Set(warningReasons)),
+    transferFeeBps,
+  };
+}
+
 export interface OnChainTokenInspection {
   mint: string;
   decimals: number;
@@ -37,6 +163,9 @@ export interface OnChainTokenInspection {
   mintAuthorityRevoked: boolean;
   freezeAuthorityRevoked: boolean;
   disallowedExtensions: string[];
+  warningExtensions?: string[];
+  warningReasons?: string[];
+  transferFeeBps?: number | null;
   supplyUi: number;
   holderInspectionAvailable?: boolean;
   top10HoldersPct: number;
@@ -561,6 +690,9 @@ export class SolanaRpcPool {
       mintAuthorityRevoked: boolean;
       freezeAuthorityRevoked: boolean;
       disallowedExtensions: string[];
+      warningExtensions: string[];
+      warningReasons: string[];
+      transferFeeBps: number | null;
     } | null = null;
     let lastError: Error | null = null;
 
@@ -577,26 +709,18 @@ export class SolanaRpcPool {
         }
 
         const ownerProgram = result.value.owner;
-        const isToken2022 = ownerProgram === TOKEN_2022_PROGRAM_ID.toBase58();
+        if (
+          ownerProgram !== TOKEN_PROGRAM_ID.toBase58() &&
+          ownerProgram !== TOKEN_2022_PROGRAM_ID.toBase58()
+        ) {
+          throw new Error(`Account owner is not SPL Token or Token-2022: ${ownerProgram}`);
+        }
         const info = result.value.data?.parsed?.info;
         if (!info || typeof info.decimals !== 'number') {
           throw new Error(`Account is not a valid SPL/Token-2022 mint: ${mintAddress}`);
         }
 
-        const disallowedExtensions: string[] = [];
-        if (isToken2022 && Array.isArray(info.extensions)) {
-          for (const ext of info.extensions) {
-            const name = ext.extension ?? '';
-            if (
-              name === 'transferFeeConfig' ||
-              name === 'nonTransferable' ||
-              name === 'permanentDelegate' ||
-              name === 'transferHook'
-            ) {
-              disallowedExtensions.push(name);
-            }
-          }
-        }
+        const t22 = classifyToken2022Extensions(info.extensions, ownerProgram);
 
         const supplyRaw = Number(info.supply ?? 0);
         const supplyUi = info.decimals >= 0 ? supplyRaw / 10 ** info.decimals : 0;
@@ -615,7 +739,10 @@ export class SolanaRpcPool {
           supplyUi,
           mintAuthorityRevoked: info.mintAuthority === null || info.mintAuthority === undefined,
           freezeAuthorityRevoked: info.freezeAuthority === null || info.freezeAuthority === undefined,
-          disallowedExtensions,
+          disallowedExtensions: t22.disallowedExtensions,
+          warningExtensions: t22.warningExtensions,
+          warningReasons: t22.warningReasons,
+          transferFeeBps: t22.transferFeeBps,
         };
         break;
       } catch (err) {
@@ -705,6 +832,9 @@ export class SolanaRpcPool {
       mintAuthorityRevoked: mintMeta.mintAuthorityRevoked,
       freezeAuthorityRevoked: mintMeta.freezeAuthorityRevoked,
       disallowedExtensions: mintMeta.disallowedExtensions,
+      warningExtensions: mintMeta.warningExtensions,
+      warningReasons: mintMeta.warningReasons,
+      transferFeeBps: mintMeta.transferFeeBps,
       supplyUi: mintMeta.supplyUi,
       holderInspectionAvailable,
       top10HoldersPct,

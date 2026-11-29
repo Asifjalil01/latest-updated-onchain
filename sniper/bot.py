@@ -151,6 +151,8 @@ CONFIG = {
     "conviction_sizing_enabled": True,
     "conviction_min_mult": 0.6,
     "conviction_max_mult": 1.5,
+    "level2_risk_scoring_enabled": True,
+    "max_token2022_transfer_fee_bps": 200,
     "streak_throttle_enabled": True,
     "streak_loss_limit": 2,
     "streak_cooldown_minutes": 15.0,
@@ -379,12 +381,126 @@ KNOWN_POOL_OR_BURN_OWNERS = {
     "39azUYFWPz3VHgKCf3VChUwbpURdCHRxjWVowf5jUJjg",
     "6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P",
 }
+SPL_TOKEN_PROGRAM_ID = "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"
+TOKEN_2022_PROGRAM_ID = "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb"
+VALID_MINT_PROGRAM_IDS = {SPL_TOKEN_PROGRAM_ID, TOKEN_2022_PROGRAM_ID}
 DISALLOWED_TOKEN2022_EXTENSIONS = {
     "transferFeeConfig",
     "nonTransferable",
     "permanentDelegate",
     "transferHook",
+    "pausable",
+    "defaultAccountState",
 }
+REVIEW_TOKEN2022_EXTENSIONS = {
+    "mintCloseAuthority",
+    "confidentialTransferMint",
+    "confidentialTransferFeeConfig",
+}
+SAFE_TOKEN2022_EXTENSIONS = {
+    "metadataPointer",
+    "tokenMetadata",
+    "groupPointer",
+    "groupMemberPointer",
+    "tokenGroup",
+    "tokenGroupMember",
+    "immutableOwner",
+    "cpiGuard",
+    "memoTransfer",
+}
+
+def evaluate_token2022_security(extensions, owner_program=None, max_fee_bps=200, allowed_hook_programs=None):
+    """3-tier Token-2022 & program-owner classifier: Reject / Review (Level 2 Score) / Allow."""
+    owner_str = str(owner_program or "").strip()
+    reject_reasons = []
+    reject_extensions = []
+    warnings = []
+    warning_extensions = []
+    transfer_fee_bps = None
+
+    if owner_str and owner_str not in VALID_MINT_PROGRAM_IDS:
+        reject_reasons.append(f"untrusted mint program owner ({owner_str[:8]}...)")
+
+    allowed_hooks = set(allowed_hook_programs or ())
+    for ext in (extensions or []):
+        if isinstance(ext, str):
+            ext_name = ext.strip()
+            state = {}
+        elif isinstance(ext, dict):
+            ext_name = str(ext.get("extension") or "").strip()
+            raw_st = ext.get("state")
+            state = raw_st if isinstance(raw_st, dict) else {}
+        else:
+            continue
+        if not ext_name:
+            continue
+
+        if ext_name == "permanentDelegate":
+            delegate = state.get("delegate")
+            if delegate is not None or not state:
+                reject_extensions.append(ext_name)
+                reject_reasons.append("permanentDelegate (authority can transfer/burn holder tokens)")
+        elif ext_name == "nonTransferable":
+            reject_extensions.append(ext_name)
+            reject_reasons.append("nonTransferable (tokens cannot be transferred)")
+        elif ext_name == "pausable":
+            reject_extensions.append(ext_name)
+            reject_reasons.append("pausable (authority can pause all token transfers)")
+        elif ext_name == "transferHook":
+            hook_prog = str(state.get("programId") or state.get("hookProgramId") or "").strip()
+            if not hook_prog or hook_prog not in allowed_hooks:
+                reject_extensions.append(ext_name)
+                reject_reasons.append("transferHook (custom hook program can block sells)")
+        elif ext_name == "defaultAccountState":
+            acct_state = str(state.get("state") or state.get("accountState") or "").strip().lower()
+            if acct_state == "frozen":
+                reject_extensions.append(ext_name)
+                reject_reasons.append("defaultAccountState(Frozen) (new token accounts start frozen)")
+        elif ext_name == "transferFeeConfig":
+            if not state:
+                reject_extensions.append(ext_name)
+                reject_reasons.append("transferFeeConfig (unparsed fee config)")
+                continue
+            newer = state.get("newerTransferFee") if isinstance(state.get("newerTransferFee"), dict) else {}
+            older = state.get("olderTransferFee") if isinstance(state.get("olderTransferFee"), dict) else {}
+            newer_bps = int(float(newer.get("transferFeeBasisPoints") if newer.get("transferFeeBasisPoints") is not None else (state.get("transferFeeBasisPoints") or 0)))
+            older_bps = int(float(older.get("transferFeeBasisPoints") or 0))
+            eff_bps = max(newer_bps, older_bps)
+            transfer_fee_bps = eff_bps
+            fee_auth = state.get("transferFeeConfigAuthority")
+            fee_auth_active = bool(fee_auth) and str(fee_auth).strip() not in ("11111111111111111111111111111111", "None", "null")
+            if eff_bps > max_fee_bps:
+                reject_extensions.append(ext_name)
+                reject_reasons.append(f"transferFeeConfig ({eff_bps}bps > {max_fee_bps}bps limit)")
+            elif fee_auth_active:
+                reject_extensions.append(ext_name)
+                reject_reasons.append(f"transferFeeConfig (active fee authority can hike {eff_bps}bps fee)")
+            elif eff_bps > 0:
+                warning_extensions.append(ext_name)
+                warnings.append(f"Token-2022 capped transfer fee ({eff_bps}bps)")
+        elif ext_name == "mintCloseAuthority":
+            close_auth = state.get("closeAuthority")
+            if close_auth is not None or not state:
+                warning_extensions.append(ext_name)
+                warnings.append("Token-2022 mintCloseAuthority active")
+        elif ext_name in REVIEW_TOKEN2022_EXTENSIONS:
+            warning_extensions.append(ext_name)
+            warnings.append(f"Token-2022 {ext_name} review flag")
+        elif ext_name in SAFE_TOKEN2022_EXTENSIONS:
+            continue
+        else:
+            warning_extensions.append(ext_name)
+            warnings.append(f"Token-2022 extension {ext_name}")
+
+    return {
+        "ok": len(reject_reasons) == 0,
+        "is_token2022": (owner_str == TOKEN_2022_PROGRAM_ID) or bool(extensions),
+        "reject_extensions": list(dict.fromkeys(reject_extensions)),
+        "reject_reasons": list(dict.fromkeys(reject_reasons)),
+        "warning_extensions": list(dict.fromkeys(warning_extensions)),
+        "warnings": list(dict.fromkeys(warnings)),
+        "transfer_fee_bps": transfer_fee_bps,
+    }
 HEADERS = {"User-Agent": "solana-launch-sniper/2.0", "Accept": "application/json"}
 _session = requests.Session()
 
@@ -1494,8 +1610,150 @@ def passes_filters(pair, cfg, now_ms=None, source=None):
             if h1b < cfg["min_holders"]: return False, "too few h1 buys", f"{h1b}"
     return True, "ok", ""
 
+def evaluate_level2_risk(
+    pair,
+    cfg,
+    mint_info=None,
+    rep=None,
+    syb=None,
+    c_meta=None,
+    top10_pct=None,
+    single_max_pct=None,
+    top3_pct=None,
+    age_s=None,
+):
+    """Level 2 flexible 7-factor risk scoring: influences rank & defensive sizing without auto-rejecting warnings."""
+    pair = pair if isinstance(pair, dict) else {}
+    cfg = cfg if isinstance(cfg, dict) else {}
+    risk_score = 0.0
+    warnings = []
+
+    if age_s is None:
+        created = int(pair.get("pairCreatedAt") or 0)
+        age_s = max(0.0, (time.time() * 1000.0 - created) / 1000.0) if created > 0 else 180.0
+
+    # 1. Top-holder concentration warnings (below Level 1 hard cap)
+    if top10_pct is not None:
+        if top10_pct >= 28.0:
+            risk_score += 12.0
+            warnings.append(f"Top-10 holders {top10_pct:.1f}%")
+        elif top10_pct >= 22.0:
+            risk_score += 5.0
+    if single_max_pct is not None and single_max_pct >= 12.0:
+        risk_score += 10.0
+        warnings.append(f"Top single holder {single_max_pct:.1f}%")
+    if top3_pct is not None and top3_pct >= 26.0:
+        risk_score += 8.0
+        warnings.append(f"Top-3 concentration {top3_pct:.1f}%")
+
+    # 2. Creator history (moderate launches without hard-blocked rugs)
+    cs = c_meta if isinstance(c_meta, dict) else (pair.get("_creator_stats") if isinstance(pair.get("_creator_stats"), dict) else {})
+    prior_l = int(cs.get("prior_launches") or 0)
+    if prior_l >= 3:
+        risk_score += 10.0
+        warnings.append(f"Repeat creator ({prior_l} prior launches)")
+    elif prior_l == 2:
+        risk_score += 5.0
+    pp = pair.get("_pumpportal") if isinstance(pair.get("_pumpportal"), dict) else {}
+    if pp.get("creator_sold"):
+        risk_score += 12.0
+        warnings.append("Dev sold on curve")
+
+    # 3. Insider / fresh-wallet sniper activity below Level 1 hard block
+    if isinstance(syb, dict):
+        shared_cnt = int(syb.get("shared_cnt") or 0)
+        fresh_cnt = int(syb.get("fresh_cnt") or 0)
+        fresh_pct = float(syb.get("fresh_pct") or 0.0)
+        if shared_cnt >= 2:
+            risk_score += 10.0
+            warnings.append(f"Shared-funder cluster ({shared_cnt})")
+        if fresh_cnt >= 3 or fresh_pct >= 12.0:
+            risk_score += 12.0
+            warnings.append(f"Early fresh-wallet cluster ({fresh_cnt} wallets, {fresh_pct:.1f}%)")
+
+    # 4. Liquidity depth
+    liq = _f((pair.get("liquidity") or {}).get("usd"))
+    if (liq is None or liq <= 0) and pp.get("real_sol"):
+        liq = float(pp.get("real_sol") or 0.0) * 75.0
+    liq_val = float(liq or 0.0)
+    if 0.0 < liq_val < 5000.0:
+        risk_score += 18.0
+        warnings.append(f"Shallow liquidity (${liq_val:,.0f})")
+    elif 0.0 < liq_val < 12000.0:
+        risk_score += 8.0
+
+    # 5. Buy/sell volume ratio & turnover
+    m5 = (pair.get("txns") or {}).get("m5") or {}
+    buys = int(m5.get("buys") or 0)
+    sells = int(m5.get("sells") or 0)
+    bs_ratio = buys / max(1.0, float(sells)) if (buys + sells) > 0 else 1.5
+    if (buys + sells) >= 6:
+        if bs_ratio < 1.1:
+            risk_score += 14.0
+            warnings.append(f"Weak buy/sell ratio ({bs_ratio:.2f}x)")
+        elif bs_ratio < 1.35:
+            risk_score += 6.0
+    mv5 = _f((pair.get("volume") or {}).get("m5")) or 0.0
+    if liq_val > 0 and mv5 > 0 and (mv5 / liq_val) < 0.15:
+        risk_score += 8.0
+        warnings.append("Low 5m volume turnover")
+
+    # 6. Wallet distribution & trading breadth
+    traders_5m = int(pp.get("unique_traders_5m") or 0)
+    if traders_5m > 0:
+        if traders_5m < 8:
+            risk_score += 12.0
+            warnings.append(f"Thin trader distribution ({traders_5m})")
+        elif traders_5m < 14:
+            risk_score += 5.0
+
+    # 7. Token age, Token-2022 review warnings, & RugCheck soft score
+    if age_s < 90.0:
+        risk_score += 6.0
+    if isinstance(mint_info, dict):
+        t22_warns = mint_info.get("token2022_warnings") or []
+        t22_exts = set(mint_info.get("token2022_warning_extensions") or [])
+        fee_bps = mint_info.get("token2022_transfer_fee_bps")
+        if "transferFeeConfig" in t22_exts:
+            risk_score += 15.0 if (fee_bps or 0) > 50 else 8.0
+        if "mintCloseAuthority" in t22_exts:
+            risk_score += 10.0
+        if "confidentialTransferMint" in t22_exts or "confidentialTransferFeeConfig" in t22_exts:
+            risk_score += 8.0
+        for tw in t22_warns:
+            warnings.append(str(tw))
+    if isinstance(rep, dict):
+        sn = _f(rep.get("score_normalised"))
+        if sn is None and _f(rep.get("score")) is not None:
+            raw_s = float(_f(rep.get("score")) or 0.0)
+            sn = min(100.0, raw_s / 100.0) if raw_s > 100.0 else raw_s
+        if sn is not None:
+            if sn >= 35.0:
+                risk_score += 12.0
+                warnings.append(f"Elevated RugCheck ({sn:.0f}/100)")
+            elif sn >= 22.0:
+                risk_score += 6.0
+
+    final_score = max(0, min(100, int(round(risk_score))))
+    rank_penalty = round(final_score * 0.45, 2)
+    if final_score <= 25:
+        size_mult = 1.0
+    elif final_score <= 40:
+        size_mult = 0.85
+    elif final_score <= 60:
+        size_mult = 0.70
+    else:
+        size_mult = 0.55
+
+    return {
+        "risk_score": final_score,
+        "warnings": list(dict.fromkeys(warnings)),
+        "rank_penalty": rank_penalty,
+        "risk_size_mult": size_mult,
+    }
+
 def score_candidate(pair, cfg, now_ms=None):
-    """Deterministic momentum + freshness + liquidity velocity score for ranking multiple passing coins."""
+    """Deterministic momentum + freshness + liquidity velocity + Level 2 risk score for ranking passing coins."""
     now_ms = now_ms or int(time.time() * 1000)
     created = int(pair.get("pairCreatedAt") or 0)
     age_s = max(0.0, (now_ms - created) / 1000.0) if created > 0 else 120.0
@@ -1533,7 +1791,11 @@ def score_candidate(pair, cfg, now_ms=None):
         pl = pair.get("_pulse_signal") if isinstance(pair.get("_pulse_signal"), dict) else _get_pair_pulse_signal(pair, cfg)
         if pl:
             pulse_bonus = max(25.0, 130.0 - float(pl.get("riskScore") or 25.0))
-    score = (ratio * 20.0) + (turnover * 15.0) + vel_bonus + freshness + min(15.0, buys * 0.25) + smart_bonus + alpha_bonus + pulse_bonus
+    l2_penalty = 0.0
+    if opt_on(cfg, "level2_risk_scoring_enabled", True):
+        l2 = pair.get("_level2_risk") if isinstance(pair.get("_level2_risk"), dict) else evaluate_level2_risk(pair, cfg, age_s=age_s)
+        l2_penalty = float(l2.get("rank_penalty") or 0.0)
+    score = max(0.0, (ratio * 20.0) + (turnover * 15.0) + vel_bonus + freshness + min(15.0, buys * 0.25) + smart_bonus + alpha_bonus + pulse_bonus - l2_penalty)
     return round(score, 4)
 
 def rank_candidates(items, cfg, now_ms=None):
@@ -1556,6 +1818,7 @@ def _is_transient_rug_error(reason):
     return (
         "no rugcheck report yet" in low
         or "unavailable (fail closed)" in low
+        or "unknown - holding candidate" in low
         or "timed out" in low
     )
 
@@ -1566,6 +1829,7 @@ def _rpc_mint_account_info(mint, cfg=None):
         cached = _mint_info_cache.get(mint)
         if cached and now_ts - cached[0] < 30.0:
             return cached[1]
+    max_fee_bps = int(float((cfg or CONFIG).get("max_token2022_transfer_fee_bps", 200) or 200))
     body = {"jsonrpc": "2.0", "id": 1, "method": "getAccountInfo", "params": [mint, {"encoding": "jsonParsed"}]}
     for idx, url in enumerate(_get_rpc_urls(cfg)):
         try:
@@ -1575,23 +1839,30 @@ def _rpc_mint_account_info(mint, cfg=None):
                     _mark_rpc_bad(url)
                 continue
             value = ((r.json().get("result") or {}).get("value") or {})
+            owner_program = str(value.get("owner") or "").strip()
             parsed = ((value.get("data") or {}).get("parsed") or {})
             if parsed.get("type") == "mint":
                 inf = parsed.get("info") or {}
                 decimals = int(inf.get("decimals") if inf.get("decimals") is not None else 6)
                 raw_supply = float(inf.get("supply") or 0)
                 supply_ui = raw_supply / (10 ** decimals) if decimals >= 0 else raw_supply
-                disallowed = []
-                for ext in (inf.get("extensions") or []):
-                    ext_name = str((ext or {}).get("extension") or "")
-                    if ext_name in DISALLOWED_TOKEN2022_EXTENSIONS:
-                        disallowed.append(ext_name)
+                t22 = evaluate_token2022_security(
+                    inf.get("extensions") or [],
+                    owner_program=owner_program,
+                    max_fee_bps=max_fee_bps,
+                )
                 res_info = {
                     "mint_auth": inf.get("mintAuthority"),
                     "freeze_auth": inf.get("freezeAuthority"),
                     "decimals": decimals,
                     "supply_ui": supply_ui,
-                    "disallowed_extensions": disallowed,
+                    "owner_program": owner_program,
+                    "is_token2022": t22["is_token2022"],
+                    "disallowed_extensions": t22["reject_extensions"],
+                    "disallowed_reasons": t22["reject_reasons"],
+                    "token2022_warnings": t22["warnings"],
+                    "token2022_warning_extensions": t22["warning_extensions"],
+                    "token2022_transfer_fee_bps": t22["transfer_fee_bps"],
                 }
                 with _mint_info_lock:
                     if len(_mint_info_cache) > 1000:
@@ -2536,6 +2807,7 @@ def _get_pair_smart_buyers(pair, rep, cfg):
 
 def _evaluate_conviction_mult(pair, cfg, smart_count=0):
     mult = 1.0
+    l2 = (pair or {}).get("_level2_risk") if isinstance((pair or {}).get("_level2_risk"), dict) else None
     if opt_on(cfg, "conviction_sizing_enabled", True):
         min_m = max(0.1, float((cfg or {}).get("conviction_min_mult", 0.5) or 0.5))
         max_m = max(min_m, float((cfg or {}).get("conviction_max_mult", 1.5) or 1.5))
@@ -2559,8 +2831,15 @@ def _evaluate_conviction_mult(pair, cfg, smart_count=0):
         pp = (pair or {}).get("_pumpportal") if isinstance((pair or {}).get("_pumpportal"), dict) else {}
         if int(pp.get("unique_traders_5m") or 0) >= 15 or int(buys) >= 40:
             score += 0.15
+        if l2 and opt_on(cfg, "level2_risk_scoring_enabled", True):
+            l2_score = float(l2.get("risk_score") or 0.0)
+            if l2_score > 20.0:
+                score -= min(0.35, (l2_score - 20.0) / 140.0)
         clamped = max(0.0, min(1.0, score))
         mult = min_m + clamped * (max_m - min_m)
+
+    if l2 and opt_on(cfg, "level2_risk_scoring_enabled", True) and float(l2.get("risk_score") or 0.0) > 35.0:
+        mult *= float(l2.get("risk_size_mult", 1.0) or 1.0)
 
     if opt_on(cfg, "smart_money_enabled", True):
         min_conf = max(1, int((cfg or {}).get("smart_money_min_confluence", 1) or 1))
@@ -2739,13 +3018,31 @@ def hard_rug_check(mint, cfg, age_s, pair=None):
         jup_verified = False
 
         if mint_info is not None:
-            if mint_info.get("mint_auth"):
+            owner_prog = str(mint_info.get("owner_program") or "").strip()
+            if owner_prog and owner_prog not in VALID_MINT_PROGRAM_IDS:
+                verdict = (False, f"untrusted mint program owner ({owner_prog[:8]}...)")
+            elif mint_info.get("mint_auth"):
                 verdict = (False, "mint authority NOT revoked (on-chain: dev can mint supply)")
             elif mint_info.get("freeze_auth"):
                 verdict = (False, "freeze authority enabled (on-chain: dev can freeze sells)")
+            elif mint_info.get("disallowed_reasons"):
+                reasons_txt = "; ".join(mint_info["disallowed_reasons"])
+                verdict = (False, f"disallowed Token-2022 extensions: {reasons_txt}")
             elif mint_info.get("disallowed_extensions"):
                 exts = ", ".join(mint_info["disallowed_extensions"])
                 verdict = (False, f"disallowed Token-2022 extensions: {exts}")
+            elif mint_info.get("extensions"):
+                t22_raw = evaluate_token2022_security(
+                    mint_info["extensions"],
+                    owner_program=owner_prog,
+                    max_fee_bps=int(float(cfg.get("max_token2022_transfer_fee_bps", 200) or 200)),
+                )
+                if not t22_raw["ok"]:
+                    verdict = (False, f"disallowed Token-2022 extensions: {'; '.join(t22_raw['reject_reasons'])}")
+                else:
+                    mint_info["token2022_warnings"] = t22_raw["warnings"]
+                    mint_info["token2022_warning_extensions"] = t22_raw["warning_extensions"]
+                    mint_info["token2022_transfer_fee_bps"] = t22_raw["transfer_fee_bps"]
         else:
             has_k = bool(cfg.get("jupiter_api_key")) and opt_on(cfg, "jupiter_api_key", True)
             hdrs = {"x-api-key": cfg["jupiter_api_key"]} if has_k else None
@@ -2758,8 +3055,9 @@ def hard_rug_check(mint, cfg, age_s, pair=None):
                     jup_verified = True
                     if tok.get("mintAuthority"): verdict = (False, "mint authority NOT revoked")
                     elif tok.get("freezeAuthority"): verdict = (False, "freeze authority enabled")
-            if verdict[0] and strict and not jup_verified:
-                verdict = (False, "on-chain RPC inspection unavailable (fail closed)")
+            if verdict[0]:
+                # Verification temporarily unavailable -> Hold candidate as UNKNOWN; never mark safe
+                verdict = (False, "on-chain RPC inspection unavailable (UNKNOWN - holding candidate)")
 
         young = age_s < 180
         dex_id = str((pair or {}).get("dexId") or "").lower()
@@ -2784,6 +3082,10 @@ def hard_rug_check(mint, cfg, age_s, pair=None):
             pair["_creator"] = creator_addr
 
         known_pools = set()
+        top10_pct = None
+        single_max_pct = None
+        non_pool_pcts = []
+        syb = None
         rep_valid = isinstance(rep, dict) and (isinstance(rep.get("risks"), list) or rep.get("score") is not None)
 
         if verdict[0] and use_rc:
@@ -3061,6 +3363,20 @@ def hard_rug_check(mint, cfg, age_s, pair=None):
                 )
             if not route_ok:
                 verdict = (False, route_reason)
+        if verdict[0] and isinstance(pair, dict) and opt_on(cfg, "level2_risk_scoring_enabled", True):
+            top3_val = sum(sorted(non_pool_pcts, reverse=True)[:3]) if len(non_pool_pcts) >= 3 else None
+            pair["_level2_risk"] = evaluate_level2_risk(
+                pair,
+                cfg,
+                mint_info=mint_info,
+                rep=rep,
+                syb=syb,
+                c_meta=c_meta,
+                top10_pct=top10_pct,
+                single_max_pct=single_max_pct,
+                top3_pct=top3_val,
+                age_s=age_s,
+            )
     finally:
         pool.shutdown(wait=False)
 
@@ -3069,7 +3385,7 @@ def hard_rug_check(mint, cfg, age_s, pair=None):
         not verdict[0]
         and not is_transient_fail
         and creator_addr
-        and any(w in verdict[1].lower() for w in ("rugged", "rugcheck danger", "rugcheck risk", "creator history", "honeypot", "authority", "freeze", "lp burned", "bundle", "sybil"))
+        and any(w in verdict[1].lower() for w in ("rugged", "rugcheck danger", "rugcheck risk", "creator history", "honeypot", "authority", "freeze", "lp burned", "bundle", "sybil", "token-2022"))
     ):
         _mark_creator_coin_rugged(mint, verdict[1], creator=creator_addr)
         _mark_social_rugged(mint)
@@ -3453,6 +3769,8 @@ class TradingAccount:
                 "crash_streak": 0,
                 "peak_real_sol": meta.get("real_sol"),
                 "current_real_sol": meta.get("real_sol"),
+                "level2_risk_score": meta.get("level2_risk_score"),
+                "level2_warnings": meta.get("level2_warnings") or [],
                 **extra_pos,
             }
             self.state["blacklist"].append(mint)
@@ -4089,10 +4407,14 @@ def scan_and_buy(acct, cfg):
         acct.sync_live_wallet()
     full, cnt, max_pos = acct.is_slots_full()
     if full:
+        with _ws_feed_lock:
+            _pulse_pending_mints.clear()
+            _ws_pulse_signals.clear()
+            _pulse_pairs.clear()
         if not acct.state.get("scan_paused"):
             acct.state["scan_paused"] = True
             acct.save()
-            log(f"⏸ Position slots full ({cnt}/{max_pos}) — stopped scanning for new coins until a slot frees up.")
+            log(f"⏸ Position slots full ({cnt}/{max_pos}) — cleared Pulse signals and stopped scanning until a slot frees up.")
         return
 
     # Check post-sell rescan delay
@@ -4125,8 +4447,10 @@ def scan_and_buy(acct, cfg):
         acct.save()
         now_purge = time.time()
         with _ws_feed_lock:
-            for km in [km for km, ts in _pulse_pending_mints.items() if now_purge - ts > 45.0]:
+            for km in [km for km, ts in _pulse_pending_mints.items() if now_purge - ts > 5.0]:
                 _pulse_pending_mints.pop(km, None)
+                _ws_pulse_signals.pop(km, None)
+                _pulse_pairs.pop(km, None)
         log(f"▶ Slot freed ({cnt}/{max_pos}) — resuming scan for new coins.")
 
     _maybe_summary()
@@ -4485,10 +4809,19 @@ def scan_and_buy(acct, cfg):
         if smart_buyers:
             log(f"🐋 [SmartMoney] {len(smart_buyers)} tracked whale(s) buying {symbol} ({smart_buyers[0][:6]}...) — prioritizing entry")
         is_pulse_trade = bool(pulse_sig) or _get_scan_mode(cfg) == "pulse_only"
+        l2_risk = None
+        if opt_on(cfg, "level2_risk_scoring_enabled", True):
+            l2_risk = pair.get("_level2_risk") if isinstance(pair.get("_level2_risk"), dict) else evaluate_level2_risk(pair, cfg, age_s=age_s)
+            if l2_risk.get("warnings"):
+                log(f"⚠️ [Level2] {symbol} risk={l2_risk['risk_score']}/100 size={l2_risk['risk_size_mult']:.2f}x ({'; '.join(l2_risk['warnings'][:3])})")
         conv_mult = (
             _evaluate_conviction_mult(pair, cfg, len(smart_buyers))
             if (not is_pulse_trade or bool(cfg.get("pulse_conviction_sizing", False)))
-            else 1.0
+            else (
+                float(l2_risk.get("risk_size_mult", 1.0) or 1.0)
+                if (l2_risk and float(l2_risk.get("risk_score") or 0.0) > 35.0)
+                else 1.0
+            )
         )
         regime_mult = float((regime or {}).get("size_mult", 1.0) or 1.0)
         streak_mult = float((streak or {}).get("size_mult", 1.0) or 1.0)
@@ -4514,6 +4847,8 @@ def scan_and_buy(acct, cfg):
             "pulse_source": (pulse_sig or {}).get("source", ""),
             "pulse_curve_pct": (pulse_sig or {}).get("curvePct"),
             "pulse_risk_score": (pulse_sig or {}).get("riskScore"),
+            "level2_risk_score": (l2_risk or {}).get("risk_score"),
+            "level2_warnings": (l2_risk or {}).get("warnings") or [],
             "age_s": age_s,
             "liquidity_usd": liq_usd,
             "real_sol": _f(pp_dict.get("real_sol")),
@@ -4804,13 +5139,19 @@ def monitor(acct):
     if _should_stop():
         return prices
     _process_sell_queue(acct, prices)
-    acct.check_exits(
+    exits_now = acct.check_exits(
         prices,
         liquidities=liquidities,
         healthy_rev_quotes=set(rev_prices.keys()),
         dex_updates=dex_updates,
         real_sol_updates=real_sol_updates,
     )
+    if exits_now > 0:
+        with _ws_feed_lock:
+            _pulse_pending_mints.clear()
+            _ws_pulse_signals.clear()
+            _pulse_pairs.clear()
+        _scan_wake.set()
     return prices
 
 def probe(cfg):
