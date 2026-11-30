@@ -3,24 +3,34 @@ import { OctagonAlert } from 'lucide-react';
 import { useBotStore } from '../../store/useBotStore';
 
 export function KillSwitchModal() {
-  const { killModalOpen, setKillModalOpen, apiFetch, refreshModeData, pushToast, positions } =
-    useBotStore();
+  const {
+    killModalOpen,
+    setKillModalOpen,
+    apiFetch,
+    refreshSniperStatus,
+    refreshModeData,
+    pushToast,
+    sniperStatus,
+  } = useBotStore();
   const [busy, setBusy] = useState(false);
 
   if (!killModalOpen) return null;
 
+  const openCount = sniperStatus?.openCount ?? 0;
+
   const handleKill = async () => {
     setBusy(true);
     try {
-      const res = await apiFetch<{ closedCount: number; errors: string[] }>('/api/kill', {
-        method: 'POST',
-      });
-      await refreshModeData();
+      const res = await apiFetch<{ ok?: boolean; closedCount: number; errors: string[] }>(
+        '/api/sniper/kill',
+        { method: 'POST' }
+      );
+      await Promise.all([refreshSniperStatus(), refreshModeData()]);
       setKillModalOpen(false);
       pushToast({
         kind: res.errors.length > 0 ? 'warn' : 'success',
         title: 'Kill switch executed',
-        body: `Bot stopped. Closed ${res.closedCount} positions.${
+        body: `Bot stopped. Closed ${res.closedCount} position(s).${
           res.errors.length > 0 ? ` Errors: ${res.errors.join('; ')}` : ''
         }`,
       });
@@ -51,8 +61,7 @@ export function KillSwitchModal() {
         </div>
         <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
           This immediately halts all discovery and entry loops and attempts to exit all{' '}
-          <strong className="font-mono">{positions.length}</strong> open position(s) at elevated
-          slippage.
+          <strong className="font-mono tabular-nums">{openCount}</strong> open position(s) immediately.
         </p>
         <div className="flex justify-end gap-2 pt-2">
           <button

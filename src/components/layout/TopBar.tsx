@@ -6,25 +6,22 @@ import {
   Moon,
   OctagonAlert,
   Play,
-  RefreshCw,
   Square,
   Sun,
 } from 'lucide-react';
 import { useBotStore } from '../../store/useBotStore';
 import { HoverTip, formatSol, formatUsd } from '../ui/Primitives';
-import type { ExecutionMode } from '../../types';
 
-const MODE_DESCRIPTIONS: Record<ExecutionMode, string> = {
+const MODE_DESCRIPTIONS: Record<'paper' | 'live', string> = {
   paper:
-    'Simulated shadow trading using live Solana quotes, slippage delay window, and simulated fees. No real funds are spent.',
-  testnet:
-    'Simulated execution bound to Solana Devnet / Testnet RPC testing without risking mainnet SOL.',
+    'Simulated trading using live Solana market prices, slippage simulation, and rug screens. No real funds are spent.',
   live:
     'Real mainnet-beta execution using your encrypted server signer. Real SOL and fees are spent autonomously.',
 };
 
 export function TopBar({ onOpenMobileNav }: { onOpenMobileNav: () => void }) {
   const {
+    sniperStatus,
     status,
     walletDiagnostics,
     theme,
@@ -32,37 +29,38 @@ export function TopBar({ onOpenMobileNav }: { onOpenMobileNav: () => void }) {
     toggleTheme,
     toggleColorBlindSafe,
     setCommandPaletteOpen,
-    // setLiveConfirmModalOpen,
     setKillModalOpen,
     apiFetch,
-    refreshModeData,
+    refreshSniperStatus,
     pushToast,
   } = useBotStore();
 
   const [busyAction, setBusyAction] = useState(false);
-  const mode = status?.mode ?? 'paper';
-  const runState = status?.runState ?? 'stopped';
-  const isRunning = runState === 'running';
+  const mode: 'paper' | 'live' = sniperStatus?.mode ?? (status?.mode === 'live' ? 'live' : 'paper');
+  const isRunning = Boolean(sniperStatus?.running);
+  const effectiveSolPrice = sniperStatus?.solPriceUsd ?? status?.solPriceUsd ?? null;
+  const paperSol =
+    effectiveSolPrice && effectiveSolPrice > 0 && sniperStatus
+      ? sniperStatus.cashUsd / effectiveSolPrice
+      : status?.paperBalanceSol ?? null;
+  const liveSol = sniperStatus?.walletSol ?? walletDiagnostics?.balanceSol ?? null;
+  const maskedLiveWallet =
+    sniperStatus?.liveUnlocked
+      ? sniperStatus.maskedWallet
+      : walletDiagnostics?.maskedAddress ?? 'No signer';
 
-  const handleModeSwitch = async (nextMode: ExecutionMode) => {
-    /* ENABLE LIVE confirmation modal disabled so clicking LIVE switches immediately:
-    if (nextMode === 'live' && !status?.liveConfirmed) {
-      setLiveConfirmModalOpen(true);
-      return;
-    }
-    */
+  const handleModeSwitch = async (nextMode: 'paper' | 'live') => {
+    if (nextMode === mode) return;
     try {
       setBusyAction(true);
-      await apiFetch('/api/mode', {
+      const res = await apiFetch<{ ok?: boolean; mode?: string; message?: string }>('/api/sniper/mode', {
         method: 'POST',
-        body: JSON.stringify({ mode: nextMode, autoStop: true }),
+        body: JSON.stringify({ mode: nextMode }),
       });
-      await refreshModeData(nextMode);
+      await refreshSniperStatus();
       pushToast({
-        kind: 'info',
-        title: isRunning
-          ? `Bot stopped & switched to ${nextMode.toUpperCase()} mode`
-          : `Switched to ${nextMode.toUpperCase()} mode`,
+        kind: nextMode === 'live' ? 'info' : 'success',
+        title: res?.message || `Switched to ${nextMode.toUpperCase()} mode`,
       });
     } catch (err) {
       pushToast({
@@ -78,42 +76,29 @@ export function TopBar({ onOpenMobileNav }: { onOpenMobileNav: () => void }) {
   const handleStartStop = async () => {
     try {
       setBusyAction(true);
-      if (isRunning) {
-        await apiFetch('/api/stop', { method: 'POST' });
-        pushToast({ kind: 'info', title: 'Bot stopped' });
+      const action = isRunning ? 'stop' : 'start';
+      const res = await apiFetch<{ ok?: boolean; message?: string }>('/api/sniper/control', {
+        method: 'POST',
+        body: JSON.stringify({ action }),
+      });
+      await refreshSniperStatus();
+      if (res?.ok === false) {
+        pushToast({
+          kind: 'error',
+          title: isRunning ? 'Stop failed' : 'Start blocked',
+          body: res.message || 'Control request rejected',
+        });
       } else {
-        await apiFetch('/api/start', { method: 'POST' });
-        pushToast({ kind: 'success', title: `Bot started (${mode.toUpperCase()})` });
+        pushToast({
+          kind: isRunning ? 'info' : 'success',
+          title: res?.message || (isRunning ? 'Bot stopped' : `Bot started (${mode.toUpperCase()})`),
+        });
       }
-      await refreshModeData();
     } catch (err) {
       pushToast({
         kind: 'error',
         title: isRunning ? 'Stop failed' : 'Start blocked',
         body: err instanceof Error ? err.message : 'Action failed',
-      });
-    } finally {
-      setBusyAction(false);
-    }
-  };
-
-  const handleScanOnce = async () => {
-    try {
-      setBusyAction(true);
-      const res = await apiFetch<{ evaluated: number; bought: number }>('/api/scan-once', {
-        method: 'POST',
-      });
-      await refreshModeData();
-      pushToast({
-        kind: 'info',
-        title: 'Single scan complete',
-        body: `Evaluated ${res.evaluated} candidates · Opened ${res.bought} positions`,
-      });
-    } catch (err) {
-      pushToast({
-        kind: 'error',
-        title: 'Scan failed',
-        body: err instanceof Error ? err.message : 'Scan error',
       });
     } finally {
       setBusyAction(false);
@@ -132,13 +117,13 @@ export function TopBar({ onOpenMobileNav }: { onOpenMobileNav: () => void }) {
           <Menu className="w-4 h-4" />
         </button>
 
-        {/* Mode Segmented Switch */}
+        {/* Paper / Live Mode Segmented Switch */}
         <div
           role="group"
           aria-label="Execution Mode"
           className="flex items-center p-0.5 sm:p-1 rounded-xl bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shrink-0"
         >
-          {(['paper', 'testnet', 'live'] as ExecutionMode[]).map((m) => {
+          {(['paper', 'live'] as const).map((m) => {
             const active = mode === m;
             return (
               <HoverTip key={m} text={MODE_DESCRIPTIONS[m]}>
@@ -146,13 +131,11 @@ export function TopBar({ onOpenMobileNav }: { onOpenMobileNav: () => void }) {
                   type="button"
                   disabled={busyAction}
                   onClick={() => void handleModeSwitch(m)}
-                  className={`px-2 py-1 sm:px-3 sm:py-1.5 rounded-lg text-[11px] sm:text-xs font-semibold uppercase tracking-wide transition-colors whitespace-nowrap shrink-0 flex items-center gap-1.5 disabled:opacity-50 ${
+                  className={`px-2.5 py-1 sm:px-3 sm:py-1.5 rounded-lg text-[11px] sm:text-xs font-semibold uppercase tracking-wide transition-colors whitespace-nowrap shrink-0 flex items-center gap-1.5 disabled:opacity-50 ${
                     active
                       ? m === 'live'
                         ? 'bg-rose-600 text-white'
-                        : m === 'testnet'
-                          ? 'bg-violet-600 text-white'
-                          : 'bg-teal-600 text-white'
+                        : 'bg-teal-600 text-white'
                       : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
                   }`}
                 >
@@ -169,13 +152,13 @@ export function TopBar({ onOpenMobileNav }: { onOpenMobileNav: () => void }) {
           })}
         </div>
 
-        {/* Live SOL Price & Wallet Chip */}
+        {/* Live SOL Price & Wallet Readout */}
         <div className="hidden md:flex items-center gap-3 text-xs text-slate-600 dark:text-slate-300 pl-2">
-          <HoverTip text="Live SOL/USD reference price fetched from Jupiter Price API v3 and DexScreener.">
+          <HoverTip text="Live SOL/USD reference price fetched from Jupiter Price API and DexScreener.">
             <span className="font-mono tabular-nums whitespace-nowrap cursor-help">
               SOL:{' '}
               <strong className="text-slate-900 dark:text-slate-100">
-                {status?.solPriceUsd ? formatUsd(status.solPriceUsd) : 'Price unavailable'}
+                {effectiveSolPrice ? formatUsd(effectiveSolPrice) : 'Price unavailable'}
               </strong>
             </span>
           </HoverTip>
@@ -185,8 +168,8 @@ export function TopBar({ onOpenMobileNav }: { onOpenMobileNav: () => void }) {
           <HoverTip
             text={
               mode === 'live'
-                ? 'Active mainnet wallet address and 2-RPC verified SOL balance available for live trading.'
-                : 'Simulated Paper/Testnet SOL bankroll currently available for new trades.'
+                ? 'Active mainnet wallet address and verified SOL balance available for live trading.'
+                : 'Simulated Paper cash bankroll currently available for new trades.'
             }
           >
             <span className="font-mono tabular-nums whitespace-nowrap cursor-help">
@@ -194,17 +177,16 @@ export function TopBar({ onOpenMobileNav }: { onOpenMobileNav: () => void }) {
                 <>
                   Live:{' '}
                   <strong className="text-slate-900 dark:text-slate-100">
-                    {walletDiagnostics?.maskedAddress ?? 'No signer'}{' '}
-                    {walletDiagnostics?.balanceSol !== null && walletDiagnostics?.balanceSol !== undefined
-                      ? `(${formatSol(walletDiagnostics.balanceSol, 3)})`
-                      : ''}
+                    {maskedLiveWallet}{' '}
+                    {liveSol !== null ? `(${formatSol(liveSol, 3)})` : ''}
                   </strong>
                 </>
               ) : (
                 <>
-                  {mode === 'testnet' ? 'Testnet' : 'Paper'} Bal:{' '}
+                  Paper Bal:{' '}
                   <strong className="text-slate-900 dark:text-slate-100">
-                    {formatSol(status?.paperBalanceSol, 3)}
+                    {sniperStatus ? formatUsd(sniperStatus.cashUsd) : '—'}
+                    {paperSol !== null ? ` (${formatSol(paperSol, 3)})` : ''}
                   </strong>
                 </>
               )}
@@ -215,23 +197,11 @@ export function TopBar({ onOpenMobileNav }: { onOpenMobileNav: () => void }) {
 
       {/* Right Actions */}
       <div className="flex items-center gap-2 shrink-0">
-        <HoverTip text="Runs one immediate discovery, filter, security audit, and entry pass without starting continuous scanning.">
-          <button
-            type="button"
-            onClick={() => void handleScanOnce()}
-            disabled={busyAction}
-            className="hidden sm:inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-medium border border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800/80 transition-colors whitespace-nowrap shrink-0 disabled:opacity-50"
-          >
-            <RefreshCw className={`w-3.5 h-3.5 ${busyAction ? 'animate-spin' : ''}`} />
-            <span>Scan Once</span>
-          </button>
-        </HoverTip>
-
         <HoverTip
           text={
             isRunning
-              ? 'Stop continuous scanning and automated trade execution (open positions still remain visible).'
-              : 'Start continuous discovery, security checks, automated buying, and 1-second exit monitoring.'
+              ? 'Stop the unified bot scanner and automated trade execution (open positions remain visible).'
+              : 'Start the unified bot across Pulse Stage 2–3, Alpha Signals, Smart Money whales, and New Launches.'
           }
         >
           <button
@@ -249,7 +219,7 @@ export function TopBar({ onOpenMobileNav }: { onOpenMobileNav: () => void }) {
           </button>
         </HoverTip>
 
-        <HoverTip text="Emergency halt: immediately stops the bot, locks Live trading, and optionally liquidates all open positions.">
+        <HoverTip text="Emergency halt: immediately stops the bot and sells all open positions.">
           <button
             type="button"
             onClick={() => setKillModalOpen(true)}
@@ -261,7 +231,7 @@ export function TopBar({ onOpenMobileNav }: { onOpenMobileNav: () => void }) {
           </button>
         </HoverTip>
 
-        <HoverTip text="Open Quick Command Palette (Ctrl+K / Cmd+K) to jump to any page or run actions rapidly.">
+        <HoverTip text="Open Quick Command Palette (Ctrl+K / Cmd+K) to jump to any tab or run actions rapidly.">
           <button
             type="button"
             onClick={() => setCommandPaletteOpen(true)}

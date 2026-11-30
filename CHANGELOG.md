@@ -2,6 +2,37 @@
 
 All notable changes to **Solana Spot Bot** are documented in this file.
 
+## v1.46.0 — Unified Single-Bot Architecture (Pulse, Alpha, Smart Money, Pro Desk & Sniper Merged)
+
+**Risk Warning: Trading can lose all of your money.**
+
+### Added & Improved
+- **Unified Single-Bot Engine (`sniper/bot.py`, `server/sniperManager.ts`, `server/routes/api.ts`, `sniper/settings.json`)**:
+  - Merged all previously separate bots and strategy views (**Solana Spot Bot** legacy Node tabs, **Python Sniper Bot**, **Smart Money**, **Alpha Signals**, **Pulse Stage 2–3**, and **Pro Desk**) into a single unified trading engine powered by `smart_money_scan_mode: "unified"`.
+  - Added independent master feed toggles (`feed_pulse_enabled`, `feed_alpha_enabled`, `smart_money_enabled`, `feed_sniper_enabled`) so all signal pipelines feed one shared scoring, RugCheck, and execution desk without duplicate or conflicting rules.
+  - Added `syncUnified` propagation in `updateSettings()` so editing master position size, TP/SL/Trailing, Jito tip, age bounds, momentum thresholds, or RugCheck limit updates `pulse_*` and `alpha_*` seamlessly.
+  - Added `POST /api/sniper/kill` (`SniperManager.killSwitch()`) for one-click emergency halt and liquidation of active positions.
+- **Deduplicated 6-Tab Terminal Shell (`Sidebar.tsx`, `TopBar.tsx`, `App.tsx`, `KillSwitchModal.tsx`, `CommandPalette.tsx`, `PythonSniperView.tsx`)**:
+  - Consolidated the navigation into 6 unified views (**Dashboard**, **Signals Hub**, **Trade History**, **Settings & Shield**, **Scan Logs**, **Wallets & Tools**), removing duplicate bot controls, legacy `TESTNET` / `Scan Once` buttons, redundant sub-tab strips, and duplicated settings fields.
+- **One-Click "Restore Perfect Defaults" (`PythonSniperView.tsx`, `SniperManager.resetSettingsToDefault('unified')`)**:
+  - Added a single **"Restore Perfect Defaults"** button inside **Settings & Shield** that restores the calibrated unified baseline (`$2` position size, `+30% TP / -18% SL / 8% Trail`, `45m` max hold, `12m` dead-stall exit, Early Stage 2 `25–65%` curve / `>= 15 SOL`, Stage 3 `>= $20k`, `<= +150%` 5m pump cap, `RugCheck <= 45`, and full anti-rug shields).
+- **Changelog & Version Tracking**: Updated version to `1.46.0` in `package.json` and documented all changes in `CHANGELOG.md`.
+
+---
+
+## v1.45.12 — Master Sniper Configuration & Universal Default Restoration
+
+**Risk Warning: Trading can lose all of your money.**
+
+### Added & Improved
+- **Master Unified Sniper Engine (`PythonSniperView.tsx`, `sniperManager.ts`, `bot.py`)**:
+  - Integrated Sniper Bot, Alpha Signals, Pulse Stage 2–3, Pro Desk, and Smart Money into a unified high-performance master engine. Pulse Stage 2–3 is now cleanly accessible as the default core strategy tab with independent settings and live WebSocket streaming.
+- **Universal "Reset Best Defaults" Restoration Button (`PythonSniperView.tsx`, `sniperManager.ts`)**:
+  - Added one-click default restoration across all strategy panels (`Pulse`, `Settings`, and `Pro Desk`) so users can instantly revert back to optimal winning parameters ($2 trade size, TP +30% / SL -18% / Trail 8%, Early Stage 2 25–65% curve, >=15 SOL liquidity, <=+150% 5m pump cap, RugCheck <= 45).
+- **Changelog & Version Tracking**: Updated version to `1.45.12` in `package.json` and documented all changes in `CHANGELOG.md`.
+
+---
+
 ## v1.45.11 — Early Stage 2 Pulse Entries, Over-Extended 5m Pump Cap & Early-Curve Ranking
 
 **Risk Warning: Trading can lose all of your money.**

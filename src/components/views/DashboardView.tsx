@@ -82,7 +82,7 @@ export function DashboardView() {
           </div>
           <button
             type="button"
-            onClick={() => setActiveTab('risk')}
+            onClick={() => setActiveTab('settings')}
             className="px-3 py-1.5 rounded-xl text-xs font-semibold bg-rose-600 text-white whitespace-nowrap shrink-0"
           >
             Risk Centre
@@ -105,7 +105,7 @@ export function DashboardView() {
           <div className="flex items-center gap-2 shrink-0">
             <button
               type="button"
-              onClick={() => setActiveTab('scanner')}
+              onClick={() => setActiveTab('signals')}
               className="px-3 py-1.5 rounded-xl text-xs font-semibold bg-teal-600 hover:bg-teal-500 text-white whitespace-nowrap"
             >
               Open Scanner
@@ -409,7 +409,7 @@ export function DashboardView() {
             <HoverTip text="Open the Shadow Compare view to compare Paper vs Live equity curves and recorded fill gaps.">
               <button
                 type="button"
-                onClick={() => setActiveTab('shadow')}
+                onClick={() => setActiveTab('history')}
                 className="inline-flex items-center gap-1 text-xs font-medium text-teal-600 dark:text-teal-400 hover:underline pt-1"
               >
                 <span>Inspect Shadow Compare</span>
@@ -430,7 +430,7 @@ export function DashboardView() {
           <HoverTip text="Open the full Positions workspace with Hold Timers, Trailing Profit Lock tiers, and Manual Sell.">
             <button
               type="button"
-              onClick={() => setActiveTab('positions')}
+              onClick={() => setActiveTab('dashboard')}
               className="text-xs font-medium text-teal-600 dark:text-teal-400 hover:underline"
             >
               Manage all positions

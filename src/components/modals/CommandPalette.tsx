@@ -12,9 +12,9 @@ export function CommandPalette() {
     toggleColorBlindSafe,
     setKillModalOpen,
     apiFetch,
-    refreshModeData,
+    refreshSniperStatus,
     pushToast,
-    status,
+    sniperStatus,
   } = useBotStore();
 
   const [query, setQuery] = useState('');
@@ -32,6 +32,8 @@ export function CommandPalette() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [commandPaletteOpen, setCommandPaletteOpen]);
 
+  const isRunning = Boolean(sniperStatus?.running);
+
   const actions = useMemo(() => {
     const nav = (tab: AppTab, label: string) => ({
       id: `nav_${tab}`,
@@ -41,30 +43,25 @@ export function CommandPalette() {
 
     return [
       nav('dashboard', 'Dashboard'),
-      nav('positions', 'Positions'),
-      nav('scanner', 'Scanner & Pipeline'),
-      nav('shadow', 'Shadow Compare'),
-      nav('history', 'History & Analytics'),
-      nav('settings', 'Settings'),
-      nav('wallets', 'Wallets & Signer'),
-      nav('logs', 'Event Logs'),
-      nav('risk', 'Risk Centre'),
-      {
-        id: 'scan_once',
-        label: 'Action: Run Single Discovery Scan',
-        run: async () => {
-          await apiFetch('/api/scan-once', { method: 'POST' });
-          await refreshModeData();
-          pushToast({ kind: 'info', title: 'Single scan completed' });
-        },
-      },
+      nav('signals', 'Signals Hub'),
+      nav('history', 'Trade History'),
+      nav('settings', 'Settings & Shield'),
+      nav('logs', 'Scan Logs'),
+      nav('wallets', 'Wallets & Tools'),
       {
         id: 'toggle_bot',
-        label: status?.runState === 'running' ? 'Action: Stop Bot' : 'Action: Start Bot',
+        label: isRunning ? 'Action: Stop Bot' : 'Action: Start Bot',
         run: async () => {
-          const ep = status?.runState === 'running' ? '/api/stop' : '/api/start';
-          await apiFetch(ep, { method: 'POST' });
-          await refreshModeData();
+          const action = isRunning ? 'stop' : 'start';
+          const res = await apiFetch<{ ok?: boolean; message?: string }>('/api/sniper/control', {
+            method: 'POST',
+            body: JSON.stringify({ action }),
+          });
+          await refreshSniperStatus();
+          pushToast({
+            kind: res?.ok === false ? 'error' : isRunning ? 'info' : 'success',
+            title: res?.message || (isRunning ? 'Bot stopped' : 'Bot started'),
+          });
         },
       },
       {
@@ -85,11 +82,11 @@ export function CommandPalette() {
     ];
   }, [
     apiFetch,
+    isRunning,
     pushToast,
-    refreshModeData,
+    refreshSniperStatus,
     setActiveTab,
     setKillModalOpen,
-    status?.runState,
     toggleColorBlindSafe,
     toggleTheme,
   ]);

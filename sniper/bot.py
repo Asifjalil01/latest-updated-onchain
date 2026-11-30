@@ -91,6 +91,9 @@ CONFIG = {
     "smart_money_max_wallets": 50,
     "smart_money_refresh_interval_sec": 30,
     "smart_money_scan_mode": "both",
+    "feed_pulse_enabled": True,
+    "feed_alpha_enabled": True,
+    "feed_sniper_enabled": True,
     "smart_money_follow_older_coins": True,
     "smart_money_max_coin_age_hours": 72,
     "smart_money_prioritize_entries": True,
@@ -217,6 +220,7 @@ _BOOL_OPTION_KEYS = {
     "wash_trade_filter_enabled", "sol_regime_filter_enabled", "anti_top_wick_enabled",
     "conviction_sizing_enabled", "streak_throttle_enabled", "narrative_cap_enabled",
     "auto_reclaim_rent_enabled",
+    "feed_pulse_enabled", "feed_alpha_enabled", "feed_sniper_enabled",
 }
 
 def opt_on(cfg, key, default=True):
@@ -1036,9 +1040,30 @@ def _poll_ws_monitor_feed(cfg, force=False):
     with _ws_feed_lock:
         return dict(_ws_open_prices), dict(_ws_smart_sells)
 
+def _get_scan_mode(cfg):
+    raw = str((cfg or {}).get("smart_money_scan_mode") or "both").strip().lower()
+    if raw in ("unified", "both", "smart_money_only", "sniper_only", "alpha_signal_only", "pulse_only"):
+        return raw
+    return "both"
+
+def _feed_pulse_on(cfg):
+    m = _get_scan_mode(cfg)
+    return m == "pulse_only" or (m in ("both", "unified") and opt_on(cfg, "feed_pulse_enabled", True))
+
+def _feed_alpha_on(cfg):
+    m = _get_scan_mode(cfg)
+    return m == "alpha_signal_only" or (m in ("both", "unified") and opt_on(cfg, "feed_alpha_enabled", True))
+
+def _feed_smart_on(cfg):
+    m = _get_scan_mode(cfg)
+    return m == "smart_money_only" or (m in ("both", "unified") and opt_on(cfg, "smart_money_enabled", True))
+
+def _feed_sniper_on(cfg):
+    m = _get_scan_mode(cfg)
+    return m in ("both", "sniper_only") or (m == "unified" and opt_on(cfg, "feed_sniper_enabled", True))
+
 def _src_pumpportal(cfg):
-    scan_mode = _get_scan_mode(cfg)
-    if not opt_on(cfg, "use_pumpportal", True) and scan_mode not in ("smart_money_only", "alpha_signal_only", "pulse_only"):
+    if not opt_on(cfg, "use_pumpportal", True) and not (_feed_smart_on(cfg) or _feed_alpha_on(cfg) or _feed_pulse_on(cfg)):
         return []
     if _bridge_base_url():
         resp = bridge_get("/api/sniper/pumpportal-mints", timeout=4)
@@ -1056,17 +1081,11 @@ def _src_pumpportal(cfg):
                         _pumpportal_pairs.pop(k, None)
             if isinstance(resp.get("mints"), list):
                 return [m for m in resp["mints"] if isinstance(m, str) and m]
-    if scan_mode in ("smart_money_only", "alpha_signal_only", "pulse_only"):
+    if not _feed_sniper_on(cfg):
         return []
     data = get_json(f"{PUMPP}/coins/new")
     if not isinstance(data, list): return []
     return [c.get("mint") for c in data if isinstance(c, dict) and c.get("mint")]
-
-def _get_scan_mode(cfg):
-    raw = str((cfg or {}).get("smart_money_scan_mode") or "both").strip().lower()
-    if raw in ("both", "smart_money_only", "sniper_only", "alpha_signal_only", "pulse_only"):
-        return raw
-    return "both"
 
 SOURCES = [
     ("pumpportal", 2.0, _src_pumpportal),
@@ -1079,7 +1098,11 @@ SOURCES = [
 
 def fetch_candidate_mints(cfg, force=False):
     scan_mode = _get_scan_mode(cfg)
-    active_sources = [("pumpportal", 1.0, _src_pumpportal)] if scan_mode in ("smart_money_only", "alpha_signal_only", "pulse_only") else SOURCES
+    sniper_on = _feed_sniper_on(cfg)
+    smart_on = _feed_smart_on(cfg)
+    alpha_on = _feed_alpha_on(cfg)
+    pulse_on = _feed_pulse_on(cfg)
+    active_sources = SOURCES if sniper_on else [("pumpportal", 1.0, _src_pumpportal)]
     by_src = {}
     lock = threading.Lock()
     def run(name, cd, fn):
@@ -1108,13 +1131,13 @@ def fetch_candidate_mints(cfg, force=False):
     alpha_priority = []
     pulse_priority = []
     with _ws_feed_lock:
-        if _smart_buy_pending_mints and scan_mode not in ("sniper_only", "alpha_signal_only", "pulse_only"):
+        if _smart_buy_pending_mints and smart_on:
             smart_priority = list(_smart_buy_pending_mints.keys())
             _smart_buy_pending_mints.clear()
-        if _alpha_pending_mints and scan_mode not in ("sniper_only", "smart_money_only", "pulse_only"):
+        if _alpha_pending_mints and alpha_on:
             alpha_priority = list(_alpha_pending_mints.keys())
             _alpha_pending_mints.clear()
-        if _pulse_pending_mints and scan_mode not in ("sniper_only", "smart_money_only", "alpha_signal_only"):
+        if _pulse_pending_mints and pulse_on:
             pulse_priority = list(_pulse_pending_mints.keys())
             _pulse_pending_mints.clear()
     if scan_mode == "pulse_only":
@@ -1140,6 +1163,25 @@ def fetch_candidate_mints(cfg, force=False):
                 ordered_mints.append(m)
                 _src_of[m] = "smart_money"
         _src_stats["smart_money"] = {"items": len(ordered_mints), "ok_at": time.time()}
+        return ordered_mints
+    if scan_mode == "unified" and not sniper_on:
+        ordered_mints = []
+        seen_batch = set()
+        for m in smart_priority:
+            if isinstance(m, str) and 39 <= len(m) <= 50 and m not in seen_batch:
+                seen_batch.add(m)
+                ordered_mints.append(m)
+                _src_of[m] = "smart_money"
+        for m in pulse_priority:
+            if isinstance(m, str) and 39 <= len(m) <= 50 and m not in seen_batch:
+                seen_batch.add(m)
+                ordered_mints.append(m)
+                _src_of[m] = "pulse"
+        for m in alpha_priority:
+            if isinstance(m, str) and 39 <= len(m) <= 50 and m not in seen_batch:
+                seen_batch.add(m)
+                ordered_mints.append(m)
+                _src_of[m] = "alpha_signal"
         return ordered_mints
     # Prioritize real-time smart-wallet signals, alpha signals, pulse signals & launch streams ahead of older lists
     ordered_mints = []
@@ -1797,18 +1839,17 @@ def score_candidate(pair, cfg, now_ms=None):
 
     freshness = max(0.0, 1.0 - min(1.0, age_s / max_age_s)) * 20.0
     smart_bonus = 0.0
-    scan_mode = _get_scan_mode(cfg)
-    if scan_mode not in ("sniper_only", "alpha_signal_only", "pulse_only") and opt_on(cfg, "smart_money_prioritize_entries", True) and opt_on(cfg, "smart_money_enabled", True):
+    if _feed_smart_on(cfg) and opt_on(cfg, "smart_money_prioritize_entries", True):
         sb = pair.get("_smart_buyers") if isinstance(pair.get("_smart_buyers"), list) else _get_pair_smart_buyers(pair, pair.get("_rep"), cfg)
         if sb:
             smart_bonus = 150.0 * len(sb)
     alpha_bonus = 0.0
-    if scan_mode in ("both", "alpha_signal_only"):
+    if _feed_alpha_on(cfg):
         al = pair.get("_alpha_signal") if isinstance(pair.get("_alpha_signal"), dict) else _get_pair_alpha_signal(pair, cfg)
         if al:
             alpha_bonus = max(20.0, 120.0 - float(al.get("riskScore") or 30.0))
     pulse_bonus = 0.0
-    if scan_mode in ("both", "pulse_only"):
+    if _feed_pulse_on(cfg):
         pl = pair.get("_pulse_signal") if isinstance(pair.get("_pulse_signal"), dict) else _get_pair_pulse_signal(pair, cfg)
         if pl:
             pulse_bonus = max(25.0, 130.0 - float(pl.get("riskScore") or 25.0))
@@ -2782,8 +2823,7 @@ def _analyze_sybil_funders(mint, rep, cfg):
     return res["shared_cnt"], res["shared_funder"]
 
 def _get_pair_pulse_signal(pair, cfg):
-    scan_mode = _get_scan_mode(cfg)
-    if scan_mode in ("sniper_only", "smart_money_only", "alpha_signal_only"):
+    if not _feed_pulse_on(cfg):
         return None
     if isinstance((pair or {}).get("_pulse_signal"), dict):
         return pair["_pulse_signal"]
@@ -2795,8 +2835,7 @@ def _get_pair_pulse_signal(pair, cfg):
         return dict(sig) if isinstance(sig, dict) else None
 
 def _get_pair_alpha_signal(pair, cfg):
-    scan_mode = _get_scan_mode(cfg)
-    if scan_mode in ("sniper_only", "smart_money_only", "pulse_only"):
+    if not _feed_alpha_on(cfg):
         return None
     if isinstance((pair or {}).get("_alpha_signal"), dict):
         return pair["_alpha_signal"]
@@ -2808,10 +2847,7 @@ def _get_pair_alpha_signal(pair, cfg):
         return dict(sig) if isinstance(sig, dict) else None
 
 def _get_pair_smart_buyers(pair, rep, cfg):
-    scan_mode = _get_scan_mode(cfg)
-    if scan_mode in ("sniper_only", "alpha_signal_only", "pulse_only"):
-        return []
-    if scan_mode != "smart_money_only" and not opt_on(cfg, "smart_money_enabled", True):
+    if not _feed_smart_on(cfg):
         return []
     raw_wallets = (cfg or {}).get("smart_wallets") or []
     smart_set = {str(w).strip() for w in raw_wallets if str(w).strip()}
@@ -5347,7 +5383,22 @@ def run(once=False):
             t_sz = float(CONFIG.get("trade_size_usd", 5.0) or 5.0) if opt_on(CONFIG, "trade_size_usd", True) else 5.0
             log(f"Wallet balance: {float(bal_sol):.4f} SOL (${float(bal_usd):.2f}) | trade size ${t_sz:.2f}")
     scan_mode_banner = _get_scan_mode(CONFIG)
-    if scan_mode_banner == "pulse_only":
+    if scan_mode_banner == "unified":
+        active_feeds = []
+        if _feed_pulse_on(CONFIG):
+            active_feeds.append(f"Pulse({CONFIG.get('pulse_stage', 'stage2')})")
+        if _feed_alpha_on(CONFIG):
+            active_feeds.append("Alpha")
+        if _feed_smart_on(CONFIG):
+            active_feeds.append(f"Whales({len(CONFIG.get('smart_wallets') or [])})")
+        if _feed_sniper_on(CONFIG):
+            active_feeds.append("Launches")
+        u_tip = max(
+            float(CONFIG.get("jito_tip_sol", 0.0005) or 0.0005),
+            float(CONFIG.get("pulse_jito_tip_sol", 0.0005) or 0.0005),
+        )
+        log(f"Strategy: UNIFIED BOT (unified) | Feeds: {', '.join(active_feeds) or 'None'} | Jito tip {u_tip:g} SOL{sol_banner}")
+    elif scan_mode_banner == "pulse_only":
         p_stage = str(CONFIG.get("pulse_stage") or "both")
         p_refresh = int(CONFIG.get("pulse_refresh_interval_sec", 5) or 5)
         p_tip = float(CONFIG.get("pulse_jito_tip_sol", 0.0005) or 0.0005)
@@ -5395,7 +5446,15 @@ def run(once=False):
     liq_banner = float(CONFIG.get("min_liquidity_usd", 5000) or 0) if opt_on(CONFIG, "min_liquidity_usd", True) else 0
     pump_banner = f"+{float(CONFIG.get('max_price_change_m5_pct', 250) or 0):.0f}%" if opt_on(CONFIG, "max_price_change_m5_pct", True) else "OFF"
     creator_banner = f"owner-chk={'ON' if opt_on(CONFIG, 'check_creator_history', True) else 'OFF'}"
-    if scan_mode_banner == "pulse_only":
+    if scan_mode_banner == "unified":
+        u_sz = float(CONFIG.get("trade_size_usd", 2.0) or 2.0)
+        u_sl = float(CONFIG.get("stop_loss_pct", 18.0) or 18.0)
+        u_stall = float(CONFIG.get("stall_exit_minutes", 12) or 0) if opt_on(CONFIG, "stall_exit_minutes", False) else 0.0
+        u_rc = float(CONFIG.get("rugcheck_max_score", 45.0) or 45.0)
+        u_cmin = float(CONFIG.get("pulse_stage2_min_curve_pct", 25.0) or 25.0)
+        u_cmax = float(CONFIG.get("pulse_stage2_max_curve_pct", 65.0) or 65.0)
+        log(f"Unified Rules: size=${u_sz:g} | {exit_banner} / SL -{u_sl:g}% | Stall {u_stall:g}m | Stage2 curve {u_cmin:g}-{u_cmax:g}% | pump cap {pump_banner} | RugCheck<{u_rc:g} | {creator_banner}")
+    elif scan_mode_banner == "pulse_only":
         p_sz = float(CONFIG.get("pulse_trade_size_usd", 2.0) or 2.0)
         p_tp = float(CONFIG.get("pulse_take_profit_pct", 30.0) or 30.0)
         p_sl = float(CONFIG.get("pulse_stop_loss_pct", 18.0) or 18.0)

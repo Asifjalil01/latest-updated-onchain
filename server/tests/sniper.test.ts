@@ -5069,6 +5069,138 @@ test('v1.45.11: Early Stage 2 Pulse defaults (25-65% curve, >=15 SOL, 0.5m age),
   }
 });
 
+test('v1.46.0: Unified Single-Bot Engine combines Pulse, Alpha, Smart Money & Sniper with one-click Restore Perfect Defaults and deduplicated shell', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sniper-v1460-'));
+  try {
+    const mgr = new SniperManager({ baseDir: tmpDir, startTimers: false });
+    const unified = mgr.getUnifiedDefaultSettings();
+    assert.equal(unified.smart_money_scan_mode, 'unified');
+    assert.equal(unified.feed_pulse_enabled, true);
+    assert.equal(unified.feed_alpha_enabled, true);
+    assert.equal(unified.feed_sniper_enabled, true);
+    assert.equal(unified.smart_money_enabled, true);
+    assert.equal(unified.trade_size_usd, 2);
+    assert.equal(unified.pulse_trade_size_usd, 2);
+    assert.equal(unified.take_profit_pct, 30);
+    assert.equal(unified.stop_loss_pct, 18);
+    assert.equal(unified.trailing_stop_pct, 8);
+    assert.equal(unified.pulse_stage, 'stage2');
+    assert.equal(unified.pulse_stage2_min_curve_pct, 25);
+    assert.equal(unified.pulse_stage2_max_curve_pct, 65);
+    assert.equal(unified.pulse_stage2_min_real_sol, 15);
+    assert.equal(unified.pulse_max_price_change_m5_pct, 150);
+    assert.equal(unified.early_rug_shield_enabled, true);
+    assert.equal(unified.anti_sybil_enabled, true);
+    assert.equal(unified.wash_trade_filter_enabled, true);
+
+    // Customizing with syncUnified=true keeps pulse_* & alpha_* synchronized with master controls
+    const synced = mgr.updateSettings({
+      smart_money_scan_mode: 'unified',
+      syncUnified: true,
+      trade_size_usd: 4,
+      take_profit_pct: 35,
+      stop_loss_pct: 15,
+      trailing_stop_pct: 7,
+      jito_tip_sol: 0.0008,
+      rugcheck_max_score: 40,
+      feed_alpha_enabled: false,
+    });
+    assert.equal(synced.ok, true);
+    assert.equal(synced.settings?.pulse_trade_size_usd, 4);
+    assert.equal(synced.settings?.pulse_take_profit_pct, 35);
+    assert.equal(synced.settings?.pulse_stop_loss_pct, 15);
+    assert.equal(synced.settings?.pulse_trailing_stop_pct, 7);
+    assert.equal(synced.settings?.pulse_jito_tip_sol, 0.0008);
+    assert.equal(synced.settings?.alpha_signal_jito_tip_sol, 0.0008);
+    assert.equal(synced.settings?.alpha_signal_max_risk_score, 40);
+    assert.equal(synced.settings?.feed_alpha_enabled, false);
+
+    // One-click Restore Perfect Defaults restores unified defaults cleanly while preserving current mode
+    const restored = mgr.resetSettingsToDefault('unified');
+    assert.equal(restored.ok, true);
+    assert.equal(restored.settings?.smart_money_scan_mode, 'unified');
+    assert.equal(restored.settings?.trade_size_usd, 2);
+    assert.equal(restored.settings?.pulse_trade_size_usd, 2);
+    assert.equal(restored.settings?.take_profit_pct, 30);
+    assert.equal(restored.settings?.feed_alpha_enabled, true);
+
+    // Kill switch executes emergency halt and closes any active paper position
+    const paperStatePath = path.join(tmpDir, 'state.json');
+    fs.writeFileSync(
+      paperStatePath,
+      JSON.stringify({
+        mode: 'paper',
+        cash: 48,
+        positions: {
+          MintKillTest111111111111111111111111111111: {
+            mint: 'MintKillTest111111111111111111111111111111',
+            symbol: 'KILLT',
+            qty: 1000,
+            cost: 2,
+            entry_price: 0.002,
+            current_price: 0.0022,
+          },
+        },
+        closed: 0,
+        wins: 0,
+        total_pnl: 0,
+        day_pnl: 0,
+      }),
+      'utf-8'
+    );
+    const killRes = await mgr.killSwitch();
+    assert.equal(killRes.ok, true);
+    assert.equal(killRes.closedCount, 1);
+    assert.equal(killRes.errors.length, 0);
+
+    // Python bot.py: unified scan mode and independent feed switches work as expected
+    const pyScript = [
+      'import sys, types, json',
+      'req = types.ModuleType("requests")',
+      'req.Session = lambda: None',
+      'sys.modules["requests"] = req',
+      'sys.path.insert(0, "sniper")',
+      'import bot',
+      'cfg_all = {**bot.CONFIG, "smart_money_scan_mode": "unified", "feed_pulse_enabled": True, "feed_alpha_enabled": True, "smart_money_enabled": True, "feed_sniper_enabled": True}',
+      'cfg_pulse_off = {**cfg_all, "feed_pulse_enabled": False}',
+      'print(json.dumps({',
+      '  "mode": bot._get_scan_mode(cfg_all),',
+      '  "p_on": bot._feed_pulse_on(cfg_all),',
+      '  "a_on": bot._feed_alpha_on(cfg_all),',
+      '  "sm_on": bot._feed_smart_on(cfg_all),',
+      '  "sn_on": bot._feed_sniper_on(cfg_all),',
+      '  "p_off": bot._feed_pulse_on(cfg_pulse_off),',
+      '}))',
+    ].join('\n');
+    const rawPy = execFileSync('python3', ['-c', pyScript], { encoding: 'utf-8' });
+    const pyOut = JSON.parse(rawPy.trim().split('\n').pop() || '{}');
+    assert.equal(pyOut.mode, 'unified');
+    assert.equal(pyOut.p_on, true);
+    assert.equal(pyOut.a_on, true);
+    assert.equal(pyOut.sm_on, true);
+    assert.equal(pyOut.sn_on, true);
+    assert.equal(pyOut.p_off, false);
+
+    // Frontend shell deduplication assertions
+    const sidebarSrc = fs.readFileSync(path.join(process.cwd(), 'src/components/layout/Sidebar.tsx'), 'utf-8');
+    const topBarSrc = fs.readFileSync(path.join(process.cwd(), 'src/components/layout/TopBar.tsx'), 'utf-8');
+    const viewSrc = fs.readFileSync(path.join(process.cwd(), 'src/components/views/PythonSniperView.tsx'), 'utf-8');
+
+    assert.equal(sidebarSrc.includes('Signals Hub'), true);
+    assert.equal(sidebarSrc.includes('Settings & Shield'), true);
+    assert.equal(sidebarSrc.includes('Python Sniper Bot'), false);
+    assert.equal(topBarSrc.includes('/api/sniper/mode'), true);
+    assert.equal(topBarSrc.includes('/api/sniper/control'), true);
+    assert.equal(topBarSrc.includes('TESTNET'), false);
+    assert.equal(topBarSrc.includes('Scan Once'), false);
+    assert.equal(viewSrc.includes('Restore Perfect Defaults'), true);
+    assert.equal(viewSrc.includes('showStartModal'), false);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+
 
 
 

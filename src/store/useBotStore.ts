@@ -13,6 +13,7 @@ import type {
   RpcEndpointHealth,
   SeenTokenRecord,
   SettingsHistoryEntry,
+  SniperStatusSummary,
   SourceHealthRecord,
   TradeRecord,
   WalletDiagnostics,
@@ -63,6 +64,7 @@ interface BotStoreState {
   logs: LogEntry[];
   shadowCompare: ShadowCompareData | null;
   executionProgress: ExecutionProgressEvent | null;
+  sniperStatus: SniperStatusSummary | null;
   toasts: ToastMessage[];
 
   setActiveTab: (tab: AppTab) => void;
@@ -83,6 +85,7 @@ interface BotStoreState {
   apiFetch: <T>(path: string, init?: RequestInit) => Promise<T>;
   hydrateAll: () => Promise<void>;
   refreshModeData: (modeOverride?: ExecutionMode) => Promise<void>;
+  refreshSniperStatus: () => Promise<void>;
   refreshScannerAndHealth: () => Promise<void>;
   connectSse: () => () => void;
 }
@@ -125,6 +128,7 @@ export const useBotStore = create<BotStoreState>((set, get) => ({
   logs: [],
   shadowCompare: null,
   executionProgress: null,
+  sniperStatus: null,
   toasts: [],
 
   setActiveTab: (tab) => set({ activeTab: tab }),
@@ -288,6 +292,7 @@ export const useBotStore = create<BotStoreState>((set, get) => ({
         logs: logRes.logs,
         shadowCompare: shadowRes,
       });
+      void get().refreshSniperStatus();
     } catch (err) {
       set({ loading: false, authChecked: true });
       get().pushToast({
@@ -295,6 +300,48 @@ export const useBotStore = create<BotStoreState>((set, get) => ({
         title: 'Sync error',
         body: err instanceof Error ? err.message : 'Failed to load bot state',
       });
+    }
+  },
+
+  refreshSniperStatus: async () => {
+    const { apiToken, apiFetch } = get();
+    if (!apiToken) return;
+    try {
+      const data = await apiFetch<{
+        mode?: string;
+        running?: boolean;
+        uptime_sec?: number;
+        sol_price_usd?: number | null;
+        state?: {
+          cash?: number;
+          wallet_sol?: number | null;
+          positions?: Record<string, unknown>;
+        };
+        live_wallet?: {
+          unlocked?: boolean;
+          maskedPublicKey?: string;
+          balanceSol?: number | null;
+        };
+      }>('/api/sniper/status');
+      if (!data) return;
+      const mode = data.mode === 'live' ? 'live' : 'paper';
+      const walletSol = data.live_wallet?.balanceSol ?? data.state?.wallet_sol ?? null;
+      const openCount = data.state?.positions ? Object.keys(data.state.positions).length : 0;
+      set({
+        sniperStatus: {
+          mode,
+          running: Boolean(data.running),
+          openCount,
+          solPriceUsd: typeof data.sol_price_usd === 'number' && data.sol_price_usd > 0 ? data.sol_price_usd : null,
+          cashUsd: Number(data.state?.cash ?? 0),
+          walletSol: typeof walletSol === 'number' ? walletSol : null,
+          liveUnlocked: Boolean(data.live_wallet?.unlocked),
+          maskedWallet: data.live_wallet?.maskedPublicKey || 'Not connected',
+          uptimeSec: Number(data.uptime_sec ?? 0),
+        },
+      });
+    } catch {
+      // ignore transient sniper poll error
     }
   },
 
@@ -477,7 +524,12 @@ export const useBotStore = create<BotStoreState>((set, get) => ({
       }
     });
 
+    const sniperInterval = setInterval(() => {
+      void get().refreshSniperStatus();
+    }, 2000);
+
     return () => {
+      clearInterval(sniperInterval);
       if (rejectionRefreshTimer) {
         clearTimeout(rejectionRefreshTimer);
         rejectionRefreshTimer = null;

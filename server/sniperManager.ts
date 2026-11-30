@@ -351,8 +351,17 @@ export class SniperManager {
             });
           }
 
+          const feedPulseOn =
+            isPyOptionEnabled(settings, 'feed_pulse_enabled', true) && settings.feed_pulse_enabled !== false;
+          const feedAlphaOn =
+            isPyOptionEnabled(settings, 'feed_alpha_enabled', true) && settings.feed_alpha_enabled !== false;
+
           const alphaAutoFind =
             scanMode === 'alpha_signal_only' ||
+            (scanMode === 'unified' &&
+              feedAlphaOn &&
+              isPyOptionEnabled(settings, 'alpha_signal_auto_find', true) &&
+              settings.alpha_signal_auto_find !== false) ||
             (scanMode === 'both' &&
               isPyOptionEnabled(settings, 'alpha_signal_auto_find', true) &&
               settings.alpha_signal_auto_find !== false);
@@ -366,9 +375,13 @@ export class SniperManager {
 
           const pulseAutoFind =
             scanMode === 'pulse_only' ||
+            (scanMode === 'unified' &&
+              feedPulseOn &&
+              settings.pulse_auto_find !== false) ||
             (scanMode !== 'smart_money_only' &&
               scanMode !== 'sniper_only' &&
               scanMode !== 'alpha_signal_only' &&
+              scanMode !== 'unified' &&
               settings.pulse_auto_find !== false);
           const pulseRefreshMs = Math.max(
             5_000,
@@ -410,7 +423,7 @@ export class SniperManager {
               'INFO',
               `[AlphaSignal] Auto-finder active (mode: alpha_signal_only, refresh ${Math.round(alphaRefreshMs / 1000)}s, ${readyCnt} active signal(s)) — scanning WS curves + DexScreener Boosts + Gecko Momentum...`
             );
-          } else if (scanMode === 'pulse_only' && now - lastAlphaLog >= 25_000) {
+          } else if ((scanMode === 'pulse_only' || (scanMode === 'unified' && pulseAutoFind)) && now - lastAlphaLog >= 25_000) {
             lastAlphaLog = now;
             if (pulseSlotState.full) {
               this.appendLog(
@@ -947,6 +960,9 @@ export class SniperManager {
       smart_money_max_wallets: 50,
       smart_money_refresh_interval_sec: 30,
       smart_money_scan_mode: 'both',
+      feed_pulse_enabled: true,
+      feed_alpha_enabled: true,
+      feed_sniper_enabled: true,
       smart_money_follow_older_coins: true,
       smart_money_max_coin_age_hours: 72,
       smart_money_prioritize_entries: true,
@@ -1018,6 +1034,9 @@ export class SniperManager {
         early_rug_shield_enabled: true,
         anti_sybil_enabled: true,
         smart_money_enabled: true,
+        feed_pulse_enabled: true,
+        feed_alpha_enabled: true,
+        feed_sniper_enabled: true,
         smart_money_auto_exit_on_sell: true,
         smart_money_auto_discover: true,
         smart_money_follow_older_coins: true,
@@ -1038,6 +1057,89 @@ export class SniperManager {
         narrative_cap_enabled: true,
         auto_reclaim_rent_enabled: true,
         pulse_stall_exit_minutes: true,
+      },
+    };
+  }
+
+  public getUnifiedDefaultSettings(): Record<string, any> {
+    const base = this.getDefaultSettings();
+    return {
+      ...base,
+      smart_money_scan_mode: 'unified',
+      feed_pulse_enabled: true,
+      feed_alpha_enabled: true,
+      feed_sniper_enabled: true,
+      smart_money_enabled: true,
+      smart_money_auto_discover: true,
+      smart_money_follow_older_coins: true,
+      smart_money_prioritize_entries: true,
+      alpha_signal_auto_find: true,
+      alpha_signal_auto_snipe: true,
+      alpha_signal_max_risk_score: 45,
+      alpha_signal_min_real_sol: 1.5,
+      alpha_signal_jito_tip_sol: 0.0005,
+      pulse_stage: 'stage2',
+      pulse_auto_find: true,
+      pulse_auto_buy: true,
+      trade_size_usd: 2.0,
+      pulse_trade_size_usd: 2.0,
+      take_profit_pct: 30.0,
+      pulse_take_profit_pct: 30.0,
+      stop_loss_pct: 18.0,
+      pulse_stop_loss_pct: 18.0,
+      trailing_stop_pct: 8.0,
+      pulse_trailing_stop_pct: 8.0,
+      max_hold_minutes: 45,
+      pulse_max_hold_minutes: 45,
+      stall_exit_minutes: 12,
+      pulse_stall_exit_minutes: 12,
+      jito_tip_sol: 0.0005,
+      pulse_jito_tip_sol: 0.0005,
+      min_age_minutes: 0.5,
+      pulse_min_age_minutes: 0.5,
+      max_age_minutes: 120.0,
+      pulse_max_age_minutes: 120.0,
+      min_buys_m5: 15,
+      pulse_min_buys_m5: 15,
+      min_buy_sell_ratio_m5: 1.15,
+      pulse_min_buy_sell_ratio_m5: 1.15,
+      min_unique_traders_5m: 12,
+      pulse_min_unique_traders_5m: 12,
+      max_price_change_m5_pct: 150.0,
+      pulse_max_price_change_m5_pct: 150.0,
+      rugcheck_max_score: 45.0,
+      pulse_rugcheck_max_score: 45.0,
+      strict_rugcheck: false,
+      pulse_strict_rugcheck: false,
+      pulse_stage2_min_curve_pct: 25.0,
+      pulse_stage2_max_curve_pct: 65.0,
+      pulse_stage2_min_real_sol: 15.0,
+      pulse_stage3_min_liquidity_usd: 20000.0,
+      pulse_min_non_pool_holders: 6,
+      early_rug_shield_enabled: true,
+      anti_sybil_enabled: true,
+      reused_socials_enabled: true,
+      wash_trade_filter_enabled: true,
+      sol_regime_filter_enabled: true,
+      anti_top_wick_enabled: true,
+      max_short_spike_pct: 60,
+      conviction_sizing_enabled: true,
+      pulse_conviction_sizing: false,
+      ws_exit_stream_enabled: true,
+      jito_dontfront_enabled: true,
+      orphan_sweep_enabled: true,
+      auto_reclaim_rent_enabled: true,
+      option_enabled: {
+        ...(base.option_enabled || {}),
+        min_age_minutes: true,
+        stall_exit_minutes: true,
+        pulse_stall_exit_minutes: true,
+        feed_pulse_enabled: true,
+        feed_alpha_enabled: true,
+        feed_sniper_enabled: true,
+        smart_money_enabled: true,
+        alpha_signal_auto_find: true,
+        alpha_signal_auto_snipe: true,
       },
     };
   }
@@ -1437,9 +1539,19 @@ export class SniperManager {
     this.running = true;
     this.startedAtMs = Date.now();
     const startScanMode = String(settings.smart_money_scan_mode || 'both').trim().toLowerCase();
+    const feedPulseOn =
+      isPyOptionEnabled(settings, 'feed_pulse_enabled', true) && settings.feed_pulse_enabled !== false;
+    const feedAlphaOn =
+      isPyOptionEnabled(settings, 'feed_alpha_enabled', true) && settings.feed_alpha_enabled !== false;
+    const feedSniperOn =
+      isPyOptionEnabled(settings, 'feed_sniper_enabled', true) && settings.feed_sniper_enabled !== false;
+    const feedSmartOn =
+      isPyOptionEnabled(settings, 'smart_money_enabled', true) && settings.smart_money_enabled !== false;
+
     if (
       (startScanMode === 'alpha_signal_only' ||
         startScanMode === 'pulse_only' ||
+        startScanMode === 'unified' ||
         (isPyOptionEnabled(settings, 'use_pumpportal', true) && settings.use_pumpportal !== false)) &&
       this.orchestrator?.pumpPortal
     ) {
@@ -1447,7 +1559,7 @@ export class SniperManager {
     }
     if (
       startScanMode === 'alpha_signal_only' ||
-      (startScanMode === 'both' &&
+      ((startScanMode === 'both' || (startScanMode === 'unified' && feedAlphaOn)) &&
         isPyOptionEnabled(settings, 'alpha_signal_auto_find', true) &&
         settings.alpha_signal_auto_find !== false)
     ) {
@@ -1463,7 +1575,23 @@ export class SniperManager {
     this.clearPulseSignals(true);
     this.lastPulseDiscoverAtMs = 0;
     const startPulseSlotState = this.isPulseSlotsFull(settings);
-    if (startScanMode === 'pulse_only') {
+    if (startScanMode === 'unified') {
+      const activeFeeds = [
+        feedPulseOn ? `Pulse(${String(settings.pulse_stage || 'stage2').toUpperCase()})` : null,
+        feedAlphaOn ? 'Alpha' : null,
+        feedSmartOn ? 'Whales' : null,
+        feedSniperOn ? 'NewLaunches' : null,
+      ].filter(Boolean);
+      this.appendLog(
+        'INFO',
+        `[Unified] Single-Bot Engine started — active feeds: ${activeFeeds.length > 0 ? activeFeeds.join(' · ') : 'Monitor-only'}`
+      );
+      if (feedPulseOn && settings.pulse_auto_find !== false && !startPulseSlotState.full) {
+        void this.discoverPulseSignals({ silent: true });
+      } else if (startPulseSlotState.full && feedPulseOn) {
+        this.pulseWasSlotsFull = true;
+      }
+    } else if (startScanMode === 'pulse_only') {
       const stageTxt = String(settings.pulse_stage || 'both');
       this.appendLog(
         'INFO',
@@ -2356,11 +2484,18 @@ export class SniperManager {
   public getAlphaSignals() {
     const settings = this.readSettings();
     const scanMode = String(settings.smart_money_scan_mode || 'both').trim().toLowerCase();
+    const feedAlphaOn =
+      scanMode !== 'unified' ||
+      (isPyOptionEnabled(settings, 'feed_alpha_enabled', true) && settings.feed_alpha_enabled !== false);
     const autoFind =
       scanMode === 'alpha_signal_only' ||
-      (isPyOptionEnabled(settings, 'alpha_signal_auto_find', true) && settings.alpha_signal_auto_find !== false);
+      (feedAlphaOn &&
+        isPyOptionEnabled(settings, 'alpha_signal_auto_find', true) &&
+        settings.alpha_signal_auto_find !== false);
     const autoSnipe =
-      isPyOptionEnabled(settings, 'alpha_signal_auto_snipe', true) && settings.alpha_signal_auto_snipe !== false;
+      feedAlphaOn &&
+      isPyOptionEnabled(settings, 'alpha_signal_auto_snipe', true) &&
+      settings.alpha_signal_auto_snipe !== false;
     const jitoTipSol = Number(settings.alpha_signal_jito_tip_sol ?? 0.0005) || 0.0005;
     const refreshSec = Number(settings.alpha_signal_refresh_interval_sec ?? 10) || 10;
 
@@ -2538,9 +2673,12 @@ export class SniperManager {
       this.clearPulseSignals(true);
       this.lastPulseDiscoverAtMs = 0;
       const scanMode = String(settings.smart_money_scan_mode || 'both').trim().toLowerCase();
+      const feedPulseOn =
+        scanMode !== 'unified' ||
+        (isPyOptionEnabled(settings, 'feed_pulse_enabled', true) && settings.feed_pulse_enabled !== false);
       const autoAllowed =
         options?.allowAutoDiscover ??
-        (scanMode === 'pulse_only' || (scanMode === 'both' && settings.pulse_auto_find !== false));
+        (scanMode === 'pulse_only' || ((scanMode === 'both' || scanMode === 'unified') && feedPulseOn && settings.pulse_auto_find !== false));
       this.appendLog(
         'INFO',
         `[Pulse] Slot freed (${slotInfo.openCount}/${slotInfo.maxPositions}) — cleared old signals and searching fresh coins.`
@@ -2560,7 +2698,7 @@ export class SniperManager {
     if (ageMin < -0.25) return false;
     const dexLow = String(pair?.dexId || '').trim().toLowerCase();
     const isBondingCurve = dexLow === 'pumpfun' || dexLow === 'pump';
-    const minM = Math.max(0, Number(settings.pulse_min_age_minutes ?? 1.5) || 0);
+    const minM = Math.max(0, Number(settings.pulse_min_age_minutes ?? 0.5) || 0);
     const maxM = Math.max(0, Number(settings.pulse_max_age_minutes ?? 120.0) || 0);
     // Stage 3 (Migrated) pools already survived the entire Stage 1-2 bonding curve;
     // DexScreener resets pairCreatedAt at migration, so Min Age applies only to Stage 2 bonding curves.
@@ -3224,6 +3362,9 @@ export class SniperManager {
   public getPulseSignals() {
     const settings = this.readSettings();
     const scanMode = String(settings.smart_money_scan_mode || 'both').trim().toLowerCase();
+    const feedPulseOn =
+      scanMode !== 'unified' ||
+      (isPyOptionEnabled(settings, 'feed_pulse_enabled', true) && settings.feed_pulse_enabled !== false);
     const nowMs = Date.now();
     const slotState = this.syncPulseSlotState(settings, { allowAutoDiscover: false });
     this.pulseSignalsBuffer = this.pulseSignalsBuffer.filter(
@@ -3236,11 +3377,11 @@ export class SniperManager {
     return {
       ok: true,
       signals: this.pulseSignalsBuffer.map(({ pair: _pair, ...rest }) => rest),
-      active: this.running && (scanMode === 'pulse_only' || settings.pulse_auto_find !== false),
+      active: this.running && (scanMode === 'pulse_only' || (feedPulseOn && settings.pulse_auto_find !== false)),
       slotsFull: slotState.full,
       stage: String(settings.pulse_stage || 'both'),
-      autoFind: settings.pulse_auto_find !== false,
-      autoBuy: settings.pulse_auto_buy !== false,
+      autoFind: feedPulseOn && settings.pulse_auto_find !== false,
+      autoBuy: feedPulseOn && settings.pulse_auto_buy !== false,
       jitoTipSol: Number(settings.pulse_jito_tip_sol ?? 0.0005) || 0.0005,
       refreshSec: Number(settings.pulse_refresh_interval_sec ?? 5) || 5,
       scanMode,
@@ -3379,6 +3520,13 @@ export class SniperManager {
     const scanMode = String(settings.smart_money_scan_mode || 'both').trim().toLowerCase();
     const alphaOnly = scanMode === 'alpha_signal_only';
     const pulseOnly = scanMode === 'pulse_only';
+    const isUnified = scanMode === 'unified';
+    const feedPulseOn =
+      !isUnified || (isPyOptionEnabled(settings, 'feed_pulse_enabled', true) && settings.feed_pulse_enabled !== false);
+    const feedAlphaOn =
+      !isUnified || (isPyOptionEnabled(settings, 'feed_alpha_enabled', true) && settings.feed_alpha_enabled !== false);
+    const feedSniperOn =
+      !isUnified || (isPyOptionEnabled(settings, 'feed_sniper_enabled', true) && settings.feed_sniper_enabled !== false);
     const smActive =
       !alphaOnly &&
       !pulseOnly &&
@@ -3394,13 +3542,15 @@ export class SniperManager {
     const alphaActive =
       alphaOnly ||
       (!pulseOnly &&
-        scanMode === 'both' &&
+        (scanMode === 'both' || isUnified) &&
+        feedAlphaOn &&
         isPyOptionEnabled(settings, 'alpha_signal_auto_snipe', true) &&
         settings.alpha_signal_auto_snipe !== false);
     const pulseActive =
       pulseOnly ||
       (!alphaOnly &&
-        scanMode === 'both' &&
+        (scanMode === 'both' || isUnified) &&
+        feedPulseOn &&
         settings.pulse_auto_buy !== false);
 
     // Expire manual alpha/pulse snipes after 3 minutes
@@ -3491,12 +3641,19 @@ export class SniperManager {
           ? alpha_signals.map((s) => s.mint)
           : pulseOnly
             ? pulse_signals.map((s) => s.mint)
-            : [],
+            : isUnified
+              ? Array.from(new Set([...pulse_signals.map((s) => s.mint), ...alpha_signals.map((s) => s.mint)]))
+              : [],
         pairs: alphaOnly
           ? alpha_signals.map((s) => s.pair).filter(Boolean)
           : pulseOnly
             ? pulse_signals.map((s) => s.pair).filter(Boolean)
-            : [],
+            : isUnified
+              ? [
+                  ...pulse_signals.map((s) => s.pair).filter(Boolean),
+                  ...alpha_signals.map((s) => s.pair).filter(Boolean),
+                ]
+              : [],
         solPriceUsd: this.solPriceUsd,
         open_prices: {},
         smart_sells: {},
@@ -3509,7 +3666,7 @@ export class SniperManager {
     const usePump = isPyOptionEnabled(settings, 'use_pumpportal', true) && settings.use_pumpportal !== false;
     const useWsExits =
       isPyOptionEnabled(settings, 'ws_exit_stream_enabled', true) && settings.ws_exit_stream_enabled !== false;
-    if (!usePump && !useWsExits && !smActive && !alphaOnly && !pulseOnly) {
+    if (!usePump && !useWsExits && !smActive && !alphaOnly && !pulseOnly && !isUnified) {
       return {
         mints: [],
         pairs: [],
@@ -3563,6 +3720,33 @@ export class SniperManager {
       for (const p of ppPairs) {
         const pm = String(p?.baseToken?.address || '').trim();
         if (!pulseMintSet.has(pm)) continue;
+        const existing = pairByMint.get(pm);
+        if (!existing) {
+          pairByMint.set(pm, p);
+        } else if (existing && !existing._synthetic && p._pumpportal && !existing._pumpportal) {
+          pairByMint.set(pm, { ...existing, _pumpportal: p._pumpportal });
+        } else if (existing?._synthetic && !p._pumpportal?.migrated) {
+          pairByMint.set(pm, p);
+        }
+      }
+      pairs = Array.from(pairByMint.values());
+    } else if (isUnified && !feedSniperOn) {
+      // Unified mode with raw Stage-1 New-Launch Sniper disabled: combine active Pulse + Alpha + Whale mints
+      const allowedSet = new Set<string>([
+        ...pulse_signals.map((s) => s.mint),
+        ...alpha_signals.map((s) => s.mint),
+        ...whale_held_mints.map((h) => h.mint),
+      ]);
+      mints = Array.from(allowedSet);
+      const ppPairs =
+        typeof pp.getSyntheticPairs === 'function' ? pp.getSyntheticPairs(this.solPriceUsd, 3_600_000) : [];
+      const pairByMint = new Map<string, any>();
+      for (const s of [...pulse_signals, ...alpha_signals]) {
+        if (s.pair) pairByMint.set(s.mint, s.pair);
+      }
+      for (const p of ppPairs) {
+        const pm = String(p?.baseToken?.address || '').trim();
+        if (!allowedSet.has(pm)) continue;
         const existing = pairByMint.get(pm);
         if (!existing) {
           pairByMint.set(pm, p);
@@ -3707,7 +3891,16 @@ export class SniperManager {
         ? Number(settings.alpha_signal_jito_tip_sol ?? 0.0005)
         : scanMode === 'pulse_only'
           ? Number(settings.pulse_jito_tip_sol ?? 0.0005)
-          : 0;
+          : scanMode === 'unified'
+            ? Math.max(
+                isPyOptionEnabled(settings, 'feed_alpha_enabled', true) && settings.feed_alpha_enabled !== false
+                  ? Number(settings.alpha_signal_jito_tip_sol ?? 0)
+                  : 0,
+                isPyOptionEnabled(settings, 'feed_pulse_enabled', true) && settings.feed_pulse_enabled !== false
+                  ? Number(settings.pulse_jito_tip_sol ?? 0)
+                  : 0
+              )
+            : 0;
     const rawJitoSol = Math.max(
       Number.isFinite(baseJitoSol) ? baseJitoSol : 0,
       Number.isFinite(alphaJitoSol) ? alphaJitoSol : 0
@@ -3784,7 +3977,8 @@ export class SniperManager {
         rawScanMode === 'smart_money_only' ||
         rawScanMode === 'sniper_only' ||
         rawScanMode === 'alpha_signal_only' ||
-        rawScanMode === 'pulse_only'
+        rawScanMode === 'pulse_only' ||
+        rawScanMode === 'unified'
           ? rawScanMode
           : 'both';
       const rawMaxW = Number(newSettings.smart_money_max_wallets ?? current.smart_money_max_wallets ?? 50);
@@ -3845,6 +4039,8 @@ export class SniperManager {
         mergedOptionEnabled.alpha_signal_auto_find = true;
       }
 
+      const syncUnified = newSettings.syncUnified === true && cleanScanMode === 'unified';
+
       const updated: Record<string, any> = {
         ...current,
         ...newSettings,
@@ -3891,6 +4087,38 @@ export class SniperManager {
             ? current.smart_wallets
             : [],
       };
+      delete updated.syncUnified;
+
+      if (syncUnified) {
+        if (updated.trade_size_usd !== undefined) updated.pulse_trade_size_usd = Number(updated.trade_size_usd);
+        if (updated.take_profit_pct !== undefined) updated.pulse_take_profit_pct = Number(updated.take_profit_pct);
+        if (updated.stop_loss_pct !== undefined) updated.pulse_stop_loss_pct = Number(updated.stop_loss_pct);
+        if (updated.trailing_stop_pct !== undefined) updated.pulse_trailing_stop_pct = Number(updated.trailing_stop_pct);
+        if (updated.max_hold_minutes !== undefined) updated.pulse_max_hold_minutes = Number(updated.max_hold_minutes);
+        if (updated.stall_exit_minutes !== undefined) updated.pulse_stall_exit_minutes = Number(updated.stall_exit_minutes);
+        if (updated.jito_tip_sol !== undefined) {
+          const jVal = Number(updated.jito_tip_sol);
+          updated.pulse_jito_tip_sol = jVal;
+          updated.alpha_signal_jito_tip_sol = jVal;
+        }
+        if (updated.min_age_minutes !== undefined) updated.pulse_min_age_minutes = Number(updated.min_age_minutes);
+        if (updated.max_age_minutes !== undefined) updated.pulse_max_age_minutes = Number(updated.max_age_minutes);
+        if (updated.min_buys_m5 !== undefined) updated.pulse_min_buys_m5 = Number(updated.min_buys_m5);
+        if (updated.min_buy_sell_ratio_m5 !== undefined) updated.pulse_min_buy_sell_ratio_m5 = Number(updated.min_buy_sell_ratio_m5);
+        if (updated.min_unique_traders_5m !== undefined) updated.pulse_min_unique_traders_5m = Number(updated.min_unique_traders_5m);
+        if (updated.max_price_change_m5_pct !== undefined) updated.pulse_max_price_change_m5_pct = Number(updated.max_price_change_m5_pct);
+        if (updated.rugcheck_max_score !== undefined) {
+          const rcVal = Number(updated.rugcheck_max_score);
+          updated.pulse_rugcheck_max_score = rcVal;
+          updated.alpha_signal_max_risk_score = Math.max(10, Math.min(100, Math.round(rcVal)));
+        }
+        if (updated.strict_rugcheck !== undefined) updated.pulse_strict_rugcheck = Boolean(updated.strict_rugcheck);
+        if (updated.conviction_sizing_enabled !== undefined) updated.pulse_conviction_sizing = Boolean(updated.conviction_sizing_enabled);
+        updated.option_enabled.pulse_stall_exit_minutes = Boolean(
+          updated.option_enabled.stall_exit_minutes ?? true
+        );
+      }
+
       const validation = validatePythonSniperSettings(updated, this.solPriceUsd);
       if (!validation.valid) {
         return {
@@ -3928,7 +4156,7 @@ export class SniperManager {
     }
   }
 
-  public resetSettingsToDefault(scope: 'settings' | 'pro_desk' | 'pulse' | 'all' = 'all') {
+  public resetSettingsToDefault(scope: 'settings' | 'pro_desk' | 'pulse' | 'unified' | 'all' = 'all') {
     try {
       const current = this.readSettings();
       const mode = this.getMode(current);
@@ -4021,7 +4249,9 @@ export class SniperManager {
       const defaultOpt = (defaults.option_enabled || {}) as Record<string, boolean>;
       let updated: Record<string, any>;
 
-      if (scope === 'pulse') {
+      if (scope === 'unified') {
+        updated = { ...this.getUnifiedDefaultSettings(), mode };
+      } else if (scope === 'pulse') {
         updated = { ...current, mode, smart_money_scan_mode: 'pulse_only' };
         for (const k of pulseKeys) {
           updated[k] = defaults[k];
@@ -4070,15 +4300,20 @@ export class SniperManager {
         const jupKey = isPyOptionEnabled(updated, 'jupiter_api_key', true) ? updated.jupiter_api_key : '';
         (this.orchestrator.rpcPool as any)?.setPrimaryCustomRpc?.(rpcUrl || '');
         (this.orchestrator.jupiter as any)?.setApiKey?.(jupKey || '');
+        (this.orchestrator.pumpPortal as any)?.setTrackedSmartWallets?.(
+          Array.isArray(updated.smart_wallets) ? updated.smart_wallets : []
+        );
       }
       const scopeLabel =
-        scope === 'pulse'
-          ? 'Pulse (Stage 2–3) reset to best ready-to-trade default settings.'
-          : scope === 'pro_desk'
-            ? 'Python Pro Desk reset to Quick-Profit default settings.'
-            : scope === 'settings'
-              ? 'Python Sniper Settings reset to Quick-Profit default settings.'
-              : 'Python Sniper Settings & Pro Desk reset to Quick-Profit defaults.';
+        scope === 'unified'
+          ? '[Unified] Restored all unified bot settings to recommended defaults.'
+          : scope === 'pulse'
+            ? 'Pulse (Stage 2–3) reset to best ready-to-trade default settings.'
+            : scope === 'pro_desk'
+              ? 'Python Pro Desk reset to Quick-Profit default settings.'
+              : scope === 'settings'
+                ? 'Python Sniper Settings reset to Quick-Profit default settings.'
+                : 'Python Sniper Settings & Pro Desk reset to Quick-Profit defaults.';
       this.appendLog('INFO', scopeLabel);
       return { ok: true, scope, settings: updated };
     } catch (err) {
@@ -5204,6 +5439,39 @@ export class SniperManager {
     } catch (err) {
       return { ok: false, message: err instanceof Error ? err.message : 'Error selling position' };
     }
+  }
+
+  public async killSwitch(): Promise<{ ok: boolean; closedCount: number; errors: string[] }> {
+    this.stop();
+    const settings = this.readSettings();
+    const mode = this.getMode(settings);
+    const { stateFile } = getSniperFilePaths(mode, this.baseDir);
+    let closedCount = 0;
+    const errors: string[] = [];
+
+    if (fs.existsSync(stateFile)) {
+      try {
+        const parsed = JSON.parse(fs.readFileSync(stateFile, 'utf-8'));
+        const positions = parsed?.positions && typeof parsed.positions === 'object' ? parsed.positions : {};
+        for (const mint of Object.keys(positions)) {
+          const pos = positions[mint];
+          const res = await this.sellPosition(mint);
+          if (res?.ok) {
+            closedCount += 1;
+          } else {
+            errors.push(`${pos?.symbol || mint.slice(0, 6)}: ${res?.message || 'Exit failed'}`);
+          }
+        }
+      } catch (err) {
+        errors.push(err instanceof Error ? err.message : 'Failed to read active positions');
+      }
+    }
+
+    this.appendLog(
+      'WARN',
+      `[KillSwitch] Emergency halt executed — stopped bot and closed ${closedCount} open position(s)${errors.length > 0 ? ` (${errors.length} error(s))` : ''}.`
+    );
+    return { ok: true, closedCount, errors };
   }
 
   public forceDeletePosition(mint: string, reason = 'rugpull_writeoff') {

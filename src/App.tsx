@@ -5,21 +5,9 @@ import { useBotStore } from './store/useBotStore';
 import { Sidebar } from './components/layout/Sidebar';
 import { TopBar } from './components/layout/TopBar';
 import { SetupModal } from './components/modals/SetupModal';
-// import { LiveConfirmModal } from './components/modals/LiveConfirmModal';
 import { KillSwitchModal } from './components/modals/KillSwitchModal';
 import { CommandPalette } from './components/modals/CommandPalette';
-import { DashboardView } from './components/views/DashboardView';
-import { PositionsView } from './components/views/PositionsView';
-import { ScannerView } from './components/views/ScannerView';
-import { ShadowCompareView } from './components/views/ShadowCompareView';
-import { HistoryView } from './components/views/HistoryView';
-import { SettingsView } from './components/views/SettingsView';
-import { ProDeskView } from './components/views/ProDeskView';
 import { WalletsView } from './components/views/WalletsView';
-import { LogsView } from './components/views/LogsView';
-import { PipelineConfigView } from './components/views/PipelineConfigView';
-import { RiskCentreView } from './components/views/RiskCentreView';
-import { AvgWinLossView } from './components/views/AvgWinLossView';
 import { PythonSniperView } from './components/views/PythonSniperView';
 
 export default function App() {
@@ -69,33 +57,24 @@ export default function App() {
   const renderActiveView = () => {
     switch (activeTab) {
       case 'dashboard':
-        return <DashboardView />;
-      case 'positions':
-        return <PositionsView />;
-      case 'scanner':
-        return <ScannerView />;
-      case 'shadow':
-        return <ShadowCompareView />;
+        return <PythonSniperView section="dashboard" />;
+      case 'signals':
+        return <PythonSniperView section="signals" />;
       case 'history':
-        return <HistoryView />;
+        return <PythonSniperView section="history" />;
       case 'settings':
-        return <SettingsView />;
-      case 'pro_desk':
-        return <ProDeskView />;
-      case 'wallets':
-        return <WalletsView />;
+        return <PythonSniperView section="settings" />;
       case 'logs':
-        return <LogsView />;
-      case 'pipeline':
-        return <PipelineConfigView />;
-      case 'risk':
-        return <RiskCentreView />;
-      case 'avgwin':
-        return <AvgWinLossView />;
-      case 'python_sniper':
-        return <PythonSniperView />;
+        return <PythonSniperView section="logs" />;
+      case 'wallets':
+        return (
+          <div className="space-y-8">
+            <WalletsView />
+            <PythonSniperView section="tools" />
+          </div>
+        );
       default:
-        return <DashboardView />;
+        return <PythonSniperView section="dashboard" />;
     }
   };
 
@@ -148,14 +127,13 @@ export default function App() {
         </main>
 
         <footer className="px-6 py-3 border-t border-slate-200 dark:border-slate-800/80 text-[11px] text-slate-500 flex flex-wrap items-center justify-between gap-2">
-          <span>Solana Spot Bot v{__APP_VERSION__} · Safety-first spot terminal</span>
+          <span>Solana Spot Bot v{__APP_VERSION__} · Unified Sniper &amp; Smart Execution Terminal</span>
           <span>Trading can lose all of your money. No guarantee of profit.</span>
         </footer>
       </div>
 
       {/* Modals & Palettes */}
       <CommandPalette />
-      {/* <LiveConfirmModal /> */}
       <KillSwitchModal />
 
       {/* Toast Stack */}

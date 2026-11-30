@@ -1018,10 +1018,17 @@ export function createApiRouter(orchestrator: BotOrchestrator, apiToken: string)
   router.post('/sniper/settings/reset', (req: Request, res: Response) => {
     const scopeRaw = String(req.body?.scope || 'all').trim().toLowerCase();
     const scope =
-      scopeRaw === 'settings' || scopeRaw === 'pro_desk' || scopeRaw === 'pulse'
+      scopeRaw === 'settings' ||
+      scopeRaw === 'pro_desk' ||
+      scopeRaw === 'pulse' ||
+      scopeRaw === 'unified'
         ? scopeRaw
         : 'all';
     res.json(sniperManager.resetSettingsToDefault(scope));
+  });
+
+  router.post('/sniper/kill', async (_req: Request, res: Response) => {
+    res.json(await sniperManager.killSwitch());
   });
 
   router.post('/sniper/reset', (_req: Request, res: Response) => {

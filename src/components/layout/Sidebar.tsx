@@ -1,21 +1,14 @@
 import React from 'react';
 import {
-  Activity,
   BarChart3,
   ChevronLeft,
   ChevronRight,
-  GitCompare,
   History,
   LayoutDashboard,
-  Radar,
-  Settings,
-  ShieldAlert,
+  Radio,
   ShieldCheck,
-  Sliders,
   Terminal,
-  TrendingUp,
   Wallet,
-  Zap,
 } from 'lucide-react';
 import { useBotStore } from '../../store/useBotStore';
 import { HoverTip } from '../ui/Primitives';
@@ -30,80 +23,38 @@ const NAV_ITEMS: Array<{
   {
     id: 'dashboard',
     label: 'Dashboard',
-    description: 'Overview of wallet balance, P&L KPIs, cumulative equity curve, exposure gauges, and active trades.',
+    description: 'Overview of wallet balance, P&L KPIs, active slots, and live 1s position exits.',
     icon: LayoutDashboard,
   },
   {
-    id: 'positions',
-    label: 'Positions',
-    description: 'Live 1-second tracking of open holdings, hold duration timers, profit lock floors, and manual sell controls.',
-    icon: Activity,
-  },
-  {
-    id: 'scanner',
-    label: 'Scanner',
-    description: 'Real-time discovery funnel, source health circuits, mint security probe, and BUY/REJECT decisions.',
-    icon: Radar,
-  },
-  {
-    id: 'shadow',
-    label: 'Shadow Compare',
-    description: 'Compare Paper simulated execution against confirmed Live fills and measure the quote-to-fill Reality Gap.',
-    icon: GitCompare,
+    id: 'signals',
+    label: 'Signals Hub',
+    description: 'Unified strategy feeds: Pulse Stage 2–3, Alpha Signals, Smart Money whales, and New Launches.',
+    icon: Radio,
   },
   {
     id: 'history',
-    label: 'History & Analytics',
-    description: 'Complete trade ledger in minutes with itemized Jupiter route fees, ATA rent, CSV export, and win-rate analytics.',
+    label: 'Trade History',
+    description: 'Complete trade ledger with entry/exit prices, PnL in USD & SOL, exit reasons, and CSV export.',
     icon: History,
   },
   {
     id: 'settings',
-    label: 'Settings',
-    description: 'Configure trade size, risk limits, stop-loss/take-profit rules, trailing ladder, filters, and Paper Realism.',
-    icon: Settings,
-  },
-  {
-    id: 'pro_desk',
-    label: 'Pro Desk',
-    description: 'Anti-Sybil, Smart Money, Jito dontfront, WS exit stream, market-structure filters, ATA rent reclaim & backtester.',
+    label: 'Settings & Shield',
+    description: 'Unified sizing, exits, curve & momentum filters, Anti-Rug Shield, launchpads, and Perfect Defaults.',
     icon: ShieldCheck,
   },
   {
-    id: 'wallets',
-    label: 'Wallets & Signer',
-    description: 'Unlock AES-256-GCM encrypted server signer for Live mode, inspect balances, and check RPC health.',
-    icon: Wallet,
-  },
-  {
     id: 'logs',
-    label: 'Event Logs',
-    description: 'Searchable SQLite audit trail of every scan, entry, exit trigger, risk block, and system alert.',
+    label: 'Scan Logs',
+    description: 'Real-time scan, rug rejection, whale copy, and execution stream console.',
     icon: Terminal,
   },
   {
-    id: 'pipeline',
-    label: 'Pipeline Rules & Config',
-    description: 'Reference guide for all 6 pipeline stages and quick-tuning controls for liquidity, age, holders, and scores.',
-    icon: Sliders,
-  },
-  {
-    id: 'risk',
-    label: 'Risk Centre',
-    description: 'Pre-flight Live trading readiness checklist, plain-language Solana risk briefing, and emergency kill switch.',
-    icon: ShieldAlert,
-  },
-  {
-    id: 'avgwin',
-    label: 'Avg Win / Avg Loss',
-    description: 'Detailed analysis of average winning vs losing trades in SOL and USD side by side.',
-    icon: TrendingUp,
-  },
-  {
-    id: 'python_sniper',
-    label: 'Python Sniper Bot',
-    description: 'Integrated Python New-Launch Sniper Bot with live controls, trade history, console logs, and settings editor.',
-    icon: Zap,
+    id: 'wallets',
+    label: 'Wallets & Tools',
+    description: 'Server wallet signer unlock, ATA rent reclaim, orphan sweep, DEX scorecard, and What-If backtester.',
+    icon: Wallet,
   },
 ];
 
@@ -114,7 +65,7 @@ export function Sidebar({
   mobileOpen: boolean;
   onCloseMobile: () => void;
 }) {
-  const { activeTab, setActiveTab, sidebarCollapsed, toggleSidebar, positions, status } =
+  const { activeTab, setActiveTab, sidebarCollapsed, toggleSidebar, sniperStatus } =
     useBotStore();
 
   const navContent = (
@@ -132,7 +83,7 @@ export function Sidebar({
                 <span className="font-display font-bold text-base tracking-tight text-slate-900 dark:text-slate-100 whitespace-nowrap block">
                   Solana Spot Bot
                 </span>
-                <HoverTip text={`Running Solana Spot Bot build v${__APP_VERSION__}.`}>
+                <HoverTip text={`Running unified Solana Spot Bot build v${__APP_VERSION__}.`}>
                   <span className="font-mono text-[10px] font-semibold text-teal-600 dark:text-teal-400 cursor-help">
                     v{__APP_VERSION__}
                   </span>
@@ -161,7 +112,9 @@ export function Sidebar({
             const Icon = item.icon;
             const active = activeTab === item.id;
             const badgeCount =
-              item.id === 'positions' && positions.length > 0 ? positions.length : null;
+              item.id === 'dashboard' && (sniperStatus?.openCount ?? 0) > 0
+                ? sniperStatus!.openCount
+                : null;
             return (
               <HoverTip key={item.id} block text={item.description} className="w-full">
                 <button
@@ -207,9 +160,9 @@ export function Sidebar({
           </div>
           <div className="flex items-center justify-between font-mono tabular-nums">
             <span>Mode</span>
-            <HoverTip text="Current isolated trading mode (PAPER, TESTNET, or LIVE). Switch modes in the top bar.">
+            <HoverTip text="Current isolated trading mode (PAPER or LIVE). Switch modes in the top bar.">
               <span className="font-semibold text-slate-800 dark:text-slate-200 uppercase cursor-help">
-                {status?.mode ?? 'paper'}
+                {sniperStatus?.mode ?? 'paper'}
               </span>
             </HoverTip>
           </div>

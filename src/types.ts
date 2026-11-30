@@ -56,17 +56,22 @@ export interface ExecutionProgressEvent {
   timestampMs: number;
 }
 
+export interface SniperStatusSummary {
+  mode: 'paper' | 'live';
+  running: boolean;
+  openCount: number;
+  solPriceUsd: number | null;
+  cashUsd: number;
+  walletSol: number | null;
+  liveUnlocked: boolean;
+  maskedWallet: string;
+  uptimeSec: number;
+}
+
 export type AppTab =
   | 'dashboard'
-  | 'positions'
-  | 'scanner'
-  | 'shadow'
+  | 'signals'
   | 'history'
   | 'settings'
-  | 'pro_desk'
-  | 'wallets'
   | 'logs'
-  | 'pipeline'
-  | 'risk'
-  | 'avgwin'
-  | 'python_sniper';
+  | 'wallets';
