@@ -591,13 +591,29 @@ def bridge_post(path, payload, timeout=45):
 _sol_cache = {"price": None, "updated_at": 0.0}
 _sol_lock = threading.Lock()
 _sol_regime_samples = []  # list of (ts_sec, price_usd)
+_sol_outlier_pending = [None, 0]
+_sol_pause_until = 0.0
 
 def _record_sol_regime_sample(price, ts_sec=None):
+    global _sol_outlier_pending
     if not price or price <= 0:
         return
+    px = float(price)
     t = ts_sec if ts_sec is not None else time.time()
     with _sol_lock:
-        _sol_regime_samples.append((t, float(price)))
+        if len(_sol_regime_samples) >= 3:
+            tail = sorted(p for _, p in _sol_regime_samples[-5:])
+            med = tail[len(tail) // 2]
+            if med > 0 and abs(px - med) / med > 0.12:
+                prev_px, hits = _sol_outlier_pending
+                if prev_px and abs(px - prev_px) / max(prev_px, 1e-9) <= 0.06 and hits >= 1:
+                    _sol_outlier_pending = [None, 0]
+                else:
+                    _sol_outlier_pending = [px, 1]
+                    return
+            else:
+                _sol_outlier_pending = [None, 0]
+        _sol_regime_samples.append((t, px))
         cutoff = t - 1200.0  # keep rolling 20 minutes
         while _sol_regime_samples and _sol_regime_samples[0][0] < cutoff:
             _sol_regime_samples.pop(0)
@@ -606,6 +622,7 @@ def _record_sol_regime_sample(price, ts_sec=None):
 
 def _evaluate_sol_regime(cfg, now_ts=None):
     """Evaluate 15-minute SOL drop % and return {action, size_mult, drop_pct, peak, current}."""
+    global _sol_pause_until
     t = now_ts if now_ts is not None else time.time()
     cutoff = t - 900.0
     with _sol_lock:
@@ -619,14 +636,25 @@ def _evaluate_sol_regime(cfg, now_ts=None):
         if peak > 0:
             drop_pct = max(0.0, ((peak - cur) / peak) * 100.0)
     if not opt_on(cfg, "sol_regime_filter_enabled", True):
+        _sol_pause_until = 0.0
         return {"action": "allow", "size_mult": 1.0, "drop_pct": round(drop_pct, 3), "peak": peak, "current": cur}
     max_drop = max(0.1, float((cfg or {}).get("sol_regime_max_drop_pct", 2.0) or 2.0))
+    raw_act = str((cfg or {}).get("sol_regime_action") or "pause").strip().lower()
+    is_half = (raw_act == "half_size")
     if drop_pct >= max_drop:
-        raw_act = str((cfg or {}).get("sol_regime_action") or "pause").strip().lower()
-        is_half = (raw_act == "half_size")
+        if not is_half and now_ts is None:
+            _sol_pause_until = max(_sol_pause_until, t + 180.0)
         return {
             "action": "half_size" if is_half else "pause",
             "size_mult": 0.5 if is_half else 0.0,
+            "drop_pct": round(drop_pct, 3),
+            "peak": peak,
+            "current": cur,
+        }
+    if not is_half and now_ts is None and _sol_pause_until > t:
+        return {
+            "action": "pause",
+            "size_mult": 0.0,
             "drop_pct": round(drop_pct, 3),
             "peak": peak,
             "current": cur,
@@ -897,6 +925,7 @@ _alpha_pairs = {}             # mint -> cached pair payload from alpha signal
 _ws_pulse_signals = {}        # mint -> latest Pulse (Stage 2/3) metadata dict
 _pulse_pending_mints = {}     # mint -> ts
 _pulse_pairs = {}             # mint -> cached pair payload from Pulse scanner
+_ws_early_buyers = {}         # mint -> list of early buyer records from PumpPortal WS
 _ws_feed_lock = threading.Lock()
 _last_ws_poll_ts = [0.0]
 
@@ -995,6 +1024,14 @@ def _ingest_ws_bridge_payload(resp):
                     if isinstance(ev.get("rcReport"), dict):
                         _prefetched_rugcheck[pmint] = (now_ts, ev["rcReport"])
                     pl_added += 1
+        eb = resp.get("early_buyers_by_mint")
+        if isinstance(eb, dict):
+            for k, v in eb.items():
+                if isinstance(v, list) and v:
+                    _ws_early_buyers[k] = v[:25]
+        if len(_ws_early_buyers) > 500:
+            for k in list(_ws_early_buyers.keys())[:250]:
+                _ws_early_buyers.pop(k, None)
         if len(_prefetched_rugcheck) > 500:
             for k in [k for k, (ts, _r) in list(_prefetched_rugcheck.items()) if now_ts - ts > 45.0] or list(_prefetched_rugcheck.keys())[:250]:
                 _prefetched_rugcheck.pop(k, None)
@@ -1451,8 +1488,8 @@ def passes_filters(pair, cfg, now_ms=None, source=None):
                 return False, "pulse selling pressure", f"{buys}b/{sells}s < {p_ratio:g}x pulse ratio"
     else:
         ratio = float(cfg.get("min_buy_sell_ratio_m5", 1.5) or 0) if opt_on(cfg, "min_buy_sell_ratio_m5", True) else 0.0
-        if whale_older_ok and age_s > 600.0 and ratio > 0.6:
-            ratio = 0.6
+        if whale_older_ok and age_s > 600.0 and ratio > 1.0:
+            ratio = 1.0
         elif alpha_sig and ratio > 1.0:
             ratio = 1.0
         if ratio > 0 and buys < sells * ratio:
@@ -1646,8 +1683,8 @@ def passes_filters(pair, cfg, now_ms=None, source=None):
     elif age_s > grace_sec:
         min_liq = float(cfg.get("min_liquidity_usd", 5000) or 0) if opt_on(cfg, "min_liquidity_usd", True) else 0.0
         eff_min_liq = max(min_liq, 2500.0) if (pool_depth_on and min_liq > 0) else (2500.0 if pool_depth_on else min_liq)
-        if whale_older_ok and eff_min_liq > 2500.0:
-            eff_min_liq = 2500.0
+        if whale_older_ok and eff_min_liq > 5000.0:
+            eff_min_liq = 5000.0
         if eff_min_liq > 0 and liq < eff_min_liq:
             return False, "low liquidity", f"${liq:.0f} < ${eff_min_liq:.0f}"
         if not (whale_older_ok and age_s > 600.0):
@@ -1894,6 +1931,9 @@ def _is_transient_rug_error(reason):
         or "unavailable (fail closed)" in low
         or "unknown - holding candidate" in low
         or "timed out" in low
+        or "transient" in low
+        or "sell-route verification paused" in low
+        or "watch hold" in low
     )
 
 def _rpc_mint_account_info(mint, cfg=None):
@@ -2822,6 +2862,107 @@ def _analyze_sybil_funders(mint, rep, cfg):
     res = _analyze_sybil_details(mint, rep, cfg)
     return res["shared_cnt"], res["shared_funder"]
 
+def analyze_early_buyer_cluster(mint, cfg, pair=None, rep=None, creator_addr="", known_pools=None, supply_ui=0.0):
+    """Phase 4: Combine RPC funder correlation with early buyer burst & identical-size detection."""
+    sybil_on = opt_on(cfg, "anti_sybil_enabled", True)
+    syb = (
+        _analyze_sybil_details(mint, rep, cfg, creator_addr=creator_addr, known_pools=known_pools, supply_ui=supply_ui)
+        if sybil_on
+        else {"shared_cnt": 0, "shared_funder": None, "dev_shared_funder": None, "fresh_cnt": 0, "fresh_pct": 0.0}
+    )
+
+    pp_meta = (pair or {}).get("_pumpportal") if isinstance((pair or {}).get("_pumpportal"), dict) else {}
+    early_rows = []
+    if isinstance(pp_meta.get("early_buyers"), list):
+        early_rows = pp_meta["early_buyers"]
+    elif mint:
+        with _ws_feed_lock:
+            early_rows = list(_ws_early_buyers.get(mint) or [])
+
+    identical_size_cluster = 0
+    burst_count = 0
+    if early_rows:
+        # Check identical SOL buy sizes within a 10s window across distinct wallets
+        by_amt = {}
+        first_ts = None
+        burst_wallets = set()
+        for row in early_rows:
+            if not isinstance(row, dict):
+                continue
+            w = str(row.get("wallet") or "").strip()
+            amt = _f(row.get("solAmount"))
+            ts_ms = _f(row.get("tsMs")) or 0.0
+            if not w or w == creator_addr:
+                continue
+            if first_ts is None and ts_ms > 0:
+                first_ts = ts_ms
+            if first_ts is not None and ts_ms > 0 and abs(ts_ms - first_ts) <= 3000.0:
+                burst_wallets.add(w)
+            if amt is not None and amt >= 0.05:
+                key = round(amt, 3)
+                by_amt.setdefault(key, []).append((w, ts_ms))
+        burst_count = len(burst_wallets)
+        for _amt_key, entries in by_amt.items():
+            # Count distinct wallets sharing identical buy size inside 10s
+            uniq_in_win = set()
+            ts_vals = [t for _w, t in entries if t > 0]
+            if not ts_vals or (max(ts_vals) - min(ts_vals)) <= 10_000.0:
+                uniq_in_win = {w for w, _t in entries}
+            else:
+                for i, (wi, ti) in enumerate(entries):
+                    grp = {wj for wj, tj in entries if abs(tj - ti) <= 10_000.0}
+                    if len(grp) > len(uniq_in_win):
+                        uniq_in_win = grp
+            if len(uniq_in_win) > identical_size_cluster:
+                identical_size_cluster = len(uniq_in_win)
+
+    risk_score = 0
+    reasons = []
+    max_shared = max(2, int((cfg or {}).get("max_shared_funder_count", 3) or 3))
+    dev_sh = syb.get("dev_shared_funder")
+    shared_cnt = int(syb.get("shared_cnt") or 0)
+    fresh_cnt = int(syb.get("fresh_cnt") or 0)
+    fresh_pct = float(syb.get("fresh_pct") or 0.0)
+
+    if dev_sh:
+        risk_score += 60
+        reasons.append(f"dev-linked shared funder ({str(dev_sh)[:6]}..)")
+    if shared_cnt >= max_shared:
+        risk_score += 50
+        reasons.append(f"{shared_cnt} wallets funded by shared source")
+    elif shared_cnt >= 2:
+        risk_score += 25
+        reasons.append(f"{shared_cnt} holders share funder")
+    if fresh_cnt >= 4 and fresh_pct >= 20.0:
+        risk_score += 35
+        reasons.append(f"{fresh_cnt} fresh wallets hold {fresh_pct:.1f}%")
+    elif fresh_cnt >= 2 and fresh_pct >= 10.0:
+        risk_score += 15
+        reasons.append(f"{fresh_cnt} fresh wallets hold {fresh_pct:.1f}%")
+    if identical_size_cluster >= 3:
+        risk_score += 40
+        reasons.append(f"{identical_size_cluster} wallets placed identical-size buys within 10s")
+    if burst_count >= 5 and (fresh_cnt >= 2 or identical_size_cluster >= 2 or shared_cnt >= 2):
+        risk_score += 25
+        reasons.append(f"{burst_count}-wallet 3s launch burst")
+
+    risk_score = max(0, min(100, risk_score))
+    if dev_sh or shared_cnt >= max_shared or identical_size_cluster >= 3 or (fresh_cnt >= 4 and fresh_pct >= 20.0) or risk_score >= 70:
+        confidence = "high"
+    elif risk_score >= 30:
+        confidence = "medium"
+    else:
+        confidence = "low"
+
+    return {
+        **syb,
+        "identical_size_cluster": identical_size_cluster,
+        "burst_count": burst_count,
+        "cluster_risk_score": risk_score,
+        "cluster_confidence": confidence,
+        "cluster_reasons": reasons,
+    }
+
 def _get_pair_pulse_signal(pair, cfg):
     if not _feed_pulse_on(cfg):
         return None
@@ -2927,8 +3068,221 @@ def _evaluate_conviction_mult(pair, cfg, smart_count=0):
     return round(max(0.1, min(3.0, mult)), 3)
 
 _py_tel_lock = threading.Lock()
+_candidate_queue_lock = threading.Lock()
+_outcomes_lock = threading.Lock()
+_last_outcome_eval_ts = [0.0]
 
-def _append_py_telemetry(mode, side, mint, symbol, dex, platform, quoted_px, fill_px, latency_ms=50, jito_protected=False):
+def _candidate_queue_path():
+    return os.path.join(_base_dir(), "candidate_queue.json")
+
+def _outcomes_path():
+    return os.path.join(_base_dir(), "outcomes.json")
+
+def _atomic_write_json_list(fp, items):
+    tmp = fp + f".tmp.{os.getpid()}"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(items, f, indent=2)
+    os.replace(tmp, fp)
+
+def _update_candidate_queue(mint, symbol, state, reason_codes, primary_reason, score=0.0, cluster_meta=None, pair=None, source=""):
+    if not mint:
+        return None
+    fp = _candidate_queue_path()
+    now_ms = int(time.time() * 1000)
+    cm = cluster_meta if isinstance(cluster_meta, dict) else {}
+    px = _f((pair or {}).get("priceUsd")) or 0.0
+    liq = _f(((pair or {}).get("liquidity") or {}).get("usd")) or 0.0
+    dex_id = str((pair or {}).get("dexId") or "")
+    expired_entry = None
+    with _candidate_queue_lock:
+        items = []
+        if os.path.exists(fp):
+            try:
+                with open(fp, "r", encoding="utf-8") as f:
+                    d = json.load(f)
+                    if isinstance(d, list):
+                        items = d
+            except Exception:
+                pass
+        by_mint = {str(e.get("mint") or ""): e for e in items if isinstance(e, dict) and e.get("mint")}
+        prev = by_mint.get(mint)
+        retries = int((prev or {}).get("retryCount") or 0)
+        final_state = state
+        if state == "WATCH":
+            retries += 1
+            if retries > 3:
+                final_state = "REJECT"
+                primary_reason = f"watch_expired ({primary_reason})"
+        elif state in ("PASS", "REJECT"):
+            retries = retries if prev else 0
+        entry = {
+            "mint": mint,
+            "symbol": symbol or (prev or {}).get("symbol") or "?",
+            "state": final_state,
+            "reasonCodes": list(dict.fromkeys([c for c in (reason_codes or []) if c]))[:6],
+            "primaryReason": str(primary_reason or "")[:180],
+            "score": round(float(score or 0.0), 2),
+            "clusterScore": int(cm.get("cluster_risk_score") or 0),
+            "clusterConfidence": str(cm.get("cluster_confidence") or "low"),
+            "clusterReasons": list(cm.get("cluster_reasons") or [])[:4],
+            "retryCount": retries,
+            "maxRetries": 3,
+            "createdAtMs": int((prev or {}).get("createdAtMs") or now_ms),
+            "updatedAtMs": now_ms,
+            "expiresAtMs": now_ms + (60_000 if final_state == "WATCH" else 300_000),
+            "dex": dex_id,
+            "source": source or (prev or {}).get("source") or "",
+            "priceUsd": px,
+            "liquidityUsd": liq,
+        }
+        if final_state == "REJECT" and state == "WATCH":
+            expired_entry = entry
+        by_mint[mint] = entry
+        # Prune expired non-active entries and cap at 150
+        cleaned = sorted(by_mint.values(), key=lambda x: int(x.get("updatedAtMs") or 0))[-150:]
+        try:
+            _atomic_write_json_list(fp, cleaned)
+        except Exception:
+            pass
+    if expired_entry:
+        _record_rejection_outcome(
+            mint,
+            symbol,
+            (reason_codes or ["watch_expired"])[0],
+            expired_entry["primaryReason"],
+            pair=pair,
+        )
+    return expired_entry
+
+def _record_rejection_outcome(mint, symbol, reason_code, primary_reason, pair=None):
+    if not mint:
+        return
+    fp = _outcomes_path()
+    now_ms = int(time.time() * 1000)
+    px = _f((pair or {}).get("priceUsd")) or 0.0
+    liq = _f(((pair or {}).get("liquidity") or {}).get("usd")) or 0.0
+    with _outcomes_lock:
+        items = []
+        if os.path.exists(fp):
+            try:
+                with open(fp, "r", encoding="utf-8") as f:
+                    d = json.load(f)
+                    if isinstance(d, list):
+                        items = d
+            except Exception:
+                pass
+        by_mint = {str(o.get("mint") or ""): o for o in items if isinstance(o, dict) and o.get("mint")}
+        if mint not in by_mint:
+            by_mint[mint] = {
+                "mint": mint,
+                "symbol": symbol or "?",
+                "reasonCode": str(reason_code or "rejected"),
+                "primaryReason": str(primary_reason or "")[:180],
+                "rejectedAtMs": now_ms,
+                "priceAtRejectUsd": px,
+                "liquidityAtRejectUsd": liq,
+                "outcome": "PENDING",
+                "latestPriceUsd": None,
+                "latestLiquidityUsd": None,
+                "changePct": None,
+                "evaluatedAtMs": None,
+            }
+        cleaned = sorted(by_mint.values(), key=lambda x: int(x.get("rejectedAtMs") or 0))[-200:]
+        try:
+            _atomic_write_json_list(fp, cleaned)
+        except Exception:
+            pass
+
+def _classify_rejection_outcome(price_at_reject, liq_at_reject, latest_px, latest_liq):
+    if latest_px is None or latest_px <= 0 or latest_liq is None or latest_liq < 200.0:
+        return "RUGGED", -100.0
+    if liq_at_reject and liq_at_reject > 0 and latest_liq < liq_at_reject * 0.2:
+        chg = ((latest_px - price_at_reject) / price_at_reject * 100.0) if (price_at_reject and price_at_reject > 0) else -90.0
+        return "RUGGED", round(chg, 2)
+    chg = ((latest_px - price_at_reject) / price_at_reject * 100.0) if (price_at_reject and price_at_reject > 0) else 0.0
+    if chg <= -80.0:
+        return "RUGGED", round(chg, 2)
+    if chg <= -35.0:
+        return "DUMPED", round(chg, 2)
+    if chg >= 30.0:
+        return "PUMPED", round(chg, 2)
+    return "FLAT", round(chg, 2)
+
+def _evaluate_rejection_outcomes(cfg, min_age_ms=180_000):
+    now_ts = time.time()
+    if now_ts - _last_outcome_eval_ts[0] < 60.0:
+        return
+    _last_outcome_eval_ts[0] = now_ts
+    fp = _outcomes_path()
+    if not os.path.exists(fp):
+        return
+    now_ms = int(now_ts * 1000)
+    with _outcomes_lock:
+        try:
+            with open(fp, "r", encoding="utf-8") as f:
+                items = json.load(f)
+            if not isinstance(items, list):
+                return
+        except Exception:
+            return
+        targets = [
+            o for o in items
+            if isinstance(o, dict)
+            and o.get("mint")
+            and (now_ms - int(o.get("rejectedAtMs") or 0)) >= min_age_ms
+            and (o.get("outcome") == "PENDING" or (o.get("evaluatedAtMs") and now_ms - int(o.get("evaluatedAtMs") or 0) > 300_000))
+        ][:30]
+    if not targets:
+        return
+    chunk = [str(o["mint"]) for o in targets]
+    ds_data = get_json(f"{DEX}/tokens/v1/solana/{','.join(chunk)}", timeout=2.5)
+    best_by_mint = {}
+    if isinstance(ds_data, list):
+        for p in ds_data:
+            if not isinstance(p, dict):
+                continue
+            pm = (p.get("baseToken") or {}).get("address")
+            if not pm:
+                continue
+            liq = _f((p.get("liquidity") or {}).get("usd")) or 0.0
+            px = _f(p.get("priceUsd"))
+            cur = best_by_mint.get(pm)
+            if cur is None or liq > cur[1]:
+                best_by_mint[pm] = (px, liq)
+    with _outcomes_lock:
+        try:
+            with open(fp, "r", encoding="utf-8") as f:
+                fresh_items = json.load(f)
+            if not isinstance(fresh_items, list):
+                return
+        except Exception:
+            return
+        changed = False
+        target_set = set(chunk)
+        for o in fresh_items:
+            if not isinstance(o, dict) or o.get("mint") not in target_set:
+                continue
+            pair_info = best_by_mint.get(o["mint"])
+            latest_px, latest_liq = pair_info if pair_info else (None, None)
+            outcome, chg = _classify_rejection_outcome(
+                _f(o.get("priceAtRejectUsd")) or 0.0,
+                _f(o.get("liquidityAtRejectUsd")) or 0.0,
+                latest_px,
+                latest_liq,
+            )
+            o["outcome"] = outcome
+            o["latestPriceUsd"] = latest_px
+            o["latestLiquidityUsd"] = latest_liq
+            o["changePct"] = chg
+            o["evaluatedAtMs"] = now_ms
+            changed = True
+        if changed:
+            try:
+                _atomic_write_json_list(fp, fresh_items[-200:])
+            except Exception:
+                pass
+
+def _append_py_telemetry(mode, side, mint, symbol, dex, platform, quoted_px, fill_px, latency_ms=50, jito_protected=False, stage_timings=None):
     fp = os.path.join(_base_dir(), "telemetry.json")
     try:
         slip_pct = 0.0
@@ -2948,6 +3302,8 @@ def _append_py_telemetry(mode, side, mint, symbol, dex, platform, quoted_px, fil
             "latencyMs": int(max(1, latency_ms)),
             "jitoProtected": bool(jito_protected),
         }
+        if isinstance(stage_timings, dict) and stage_timings:
+            rec["stageTimings"] = {k: int(v) for k, v in stage_timings.items() if isinstance(v, (int, float)) and v >= 0}
         with _py_tel_lock:
             items = []
             if os.path.exists(fp):
@@ -2961,10 +3317,7 @@ def _append_py_telemetry(mode, side, mint, symbol, dex, platform, quoted_px, fil
             items.append(rec)
             if len(items) > 500:
                 items = items[-500:]
-            tmp = fp + f".tmp.{os.getpid()}"
-            with open(tmp, "w", encoding="utf-8") as f:
-                json.dump(items, f, indent=2)
-            os.replace(tmp, fp)
+            _atomic_write_json_list(fp, items)
     except Exception:
         pass
 
@@ -3199,7 +3552,7 @@ def hard_rug_check(mint, cfg, age_s, pair=None):
                         if sn > 100: sn /= 1000.0
                         rep_markets = rep.get("markets")
                         is_canon_dex = is_bonding_curve or any(
-                            k in dex_id for k in ("pumpswap", "pump", "launchlab", "moonshot", "meteora")
+                            k in dex_id for k in ("pumpswap", "pump", "launchlab", "moonshot")
                         ) or (
                             isinstance(rep_markets, list)
                             and any(any(k in str((m or {}).get("marketType") or "").lower() for k in ("pump", "launchlab", "moonshot")) for m in rep_markets if isinstance(m, dict))
@@ -3360,22 +3713,22 @@ def hard_rug_check(mint, cfg, age_s, pair=None):
                             verdict = (False, f"bundle/insider risk: {name}")
                             break
                         if level not in ("danger", "critical"):
-                            if strict and any(k in low for k in ("transfer fee", "permanent delegate", "honeypot", "insider", "copycat", "freeze", "mint")):
+                            if (strict or tight_score_on) and any(k in low for k in ("transfer fee", "permanent delegate", "honeypot", "insider", "copycat", "mutable metadata", "high holder", "freeze", "mint")):
                                 verdict = (False, f"rugcheck risk: {name}")
                                 break
                             continue
-                        # Exempt only generic 'Low Liquidity' / 'Low amount of LP Providers' when pair liquidity already beat min_liquidity_usd
+                        # Exempt only generic 'Low Liquidity' / 'Low amount of LP Providers' when pair liquidity already beat min_liquidity_usd and tight score is not active
                         is_generic_liq_warn = ("low liquidity" in low or "low amount of lp providers" in low) and "unlocked" not in low
-                        if young and is_generic_liq_warn and pair_liq >= min_liq_cfg:
+                        if young and is_generic_liq_warn and pair_liq >= min_liq_cfg and not tight_score_on:
                             continue
-                        if not strict and not any(k in low for k in ("mint", "freeze", "authorit", "holder", "transfer fee", "delegate", "unlocked")):
+                        if not strict and not early_shield_on and not any(k in low for k in ("mint", "freeze", "authorit", "holder", "transfer fee", "delegate", "unlocked")):
                             continue
                         verdict = (False, f"rugcheck danger: {name or 'unknown risk'}")
                         break
 
                 if verdict[0] and top10_enabled:
                     if top10_pct is None:
-                        if strict:
+                        if strict or tight_score_on:
                             verdict = (False, "top holder concentration unavailable (fail closed)")
                     else:
                         min_dist_pct = 1.0 if is_pulse_cand else 0.5
@@ -3407,17 +3760,19 @@ def hard_rug_check(mint, cfg, age_s, pair=None):
                 if not s_ok:
                     verdict = (False, s_reason)
 
-        # Run creator history check + Anti-Sybil cluster check IN PARALLEL when verdict is still clear
+        # Run creator history check + Early-Buyer Cluster Analysis IN PARALLEL when verdict is still clear (even if RugCheck is missing)
+        t_cluster_start = time.time()
         need_creator_eval = bool(verdict[0] and (creator_addr or (isinstance(rep, dict) and rep.get("creatorTokens"))))
-        need_sybil_eval = bool(verdict[0] and use_rc and rep_valid and sybil_on and (early_shield_on or not is_bonding_curve))
+        need_sybil_eval = bool(verdict[0] and sybil_on and (early_shield_on or not is_bonding_curve))
         if need_creator_eval and need_sybil_eval:
             ch_fut = pool.submit(_evaluate_creator_history, mint, creator_addr, rep, cfg, pair=pair)
-            syb_fut = pool.submit(_analyze_sybil_details, mint, rep, cfg, creator_addr=creator_addr, known_pools=known_pools, supply_ui=supply_ui)
+            syb_fut = pool.submit(analyze_early_buyer_cluster, mint, cfg, pair=pair, rep=rep, creator_addr=creator_addr, known_pools=known_pools, supply_ui=supply_ui)
             c_res = ch_fut.result()
             syb = syb_fut.result()
         else:
             c_res = _evaluate_creator_history(mint, creator_addr, rep, cfg, pair=pair) if need_creator_eval else None
-            syb = _analyze_sybil_details(mint, rep, cfg, creator_addr=creator_addr, known_pools=known_pools, supply_ui=supply_ui) if need_sybil_eval else None
+            syb = analyze_early_buyer_cluster(mint, cfg, pair=pair, rep=rep, creator_addr=creator_addr, known_pools=known_pools, supply_ui=supply_ui) if need_sybil_eval else None
+        cluster_ms = int(max(1.0, (time.time() - t_cluster_start) * 1000.0)) if need_sybil_eval else 0
 
         if c_res is not None:
             c_meta = {
@@ -3445,6 +3800,11 @@ def hard_rug_check(mint, cfg, age_s, pair=None):
                 verdict = (False, f"sybil cluster: {shared_cnt} fresh holders funded by {f_short} (>= {max_shared})")
             elif early_shield_on and young and int(syb.get("fresh_cnt") or 0) >= 4 and float(syb.get("fresh_pct") or 0.0) >= 20.0:
                 verdict = (False, f"fresh-wallet sniper bundle ({syb['fresh_cnt']} new wallets hold {syb['fresh_pct']:.1f}%)")
+            elif int(syb.get("identical_size_cluster") or 0) >= 3:
+                verdict = (False, f"coordinated identical-size buyer cluster ({syb['identical_size_cluster']} wallets within 10s)")
+            elif syb.get("cluster_confidence") == "high" and int(syb.get("cluster_risk_score") or 0) >= 70:
+                r_txt = "; ".join(syb.get("cluster_reasons") or ["coordinated early buyer cluster"])
+                verdict = (False, f"high-risk buyer cluster ({syb['cluster_risk_score']}/100): {r_txt}")
 
         # Pro Desk Group 1B: Smart Money Confluence Tracking
         if verdict[0] and isinstance(pair, dict):
@@ -3466,6 +3826,8 @@ def hard_rug_check(mint, cfg, age_s, pair=None):
                 )
             if not route_ok:
                 verdict = (False, route_reason)
+            elif sell_sim_on and str(route_reason or "") in ("jup_429", "jup_timeout", "jup_unavailable", "jup_paced_skip", "jup_backoff_skip"):
+                verdict = (False, f"sell-route verification paused ({route_reason} - watch hold)")
         if verdict[0] and isinstance(pair, dict) and opt_on(cfg, "level2_risk_scoring_enabled", True):
             top3_val = sum(sorted(non_pool_pcts, reverse=True)[:3]) if len(non_pool_pcts) >= 3 else None
             pair["_level2_risk"] = evaluate_level2_risk(
@@ -3484,11 +3846,19 @@ def hard_rug_check(mint, cfg, age_s, pair=None):
         pool.shutdown(wait=False)
 
     is_transient_fail = (not verdict[0]) and _is_transient_rug_error(verdict[1])
+    if isinstance(pair, dict):
+        pair["_rug_result"] = {
+            "ok": bool(verdict[0]),
+            "verdict_status": "PASS" if verdict[0] else ("WATCH" if is_transient_fail else "REJECT"),
+            "reason": str(verdict[1]),
+            "cluster_analysis": syb if isinstance(syb, dict) else None,
+            "cluster_ms": cluster_ms if "cluster_ms" in locals() else 0,
+        }
     if (
         not verdict[0]
         and not is_transient_fail
         and creator_addr
-        and any(w in verdict[1].lower() for w in ("rugged", "rugcheck danger", "rugcheck risk", "creator history", "honeypot", "authority", "freeze", "lp burned", "bundle", "sybil", "token-2022"))
+        and any(w in verdict[1].lower() for w in ("rugged", "rugcheck danger", "rugcheck risk", "creator history", "honeypot", "authority", "freeze", "lp burned", "bundle", "sybil", "token-2022", "cluster"))
     ):
         _mark_creator_coin_rugged(mint, verdict[1], creator=creator_addr)
         _mark_social_rugged(mint)
@@ -3512,8 +3882,8 @@ class TradingAccount:
     def __init__(self, cfg, mode=None):
         load_settings()
         self.cfg = cfg
-        env_mode = (os.environ.get("SNIPER_MODE") or cfg.get("mode") or "paper").strip().lower()
-        self.mode = "live" if (mode or env_mode) == "live" else "paper"
+        raw_mode = (mode or env_mode).strip().lower()
+        self.mode = "live" if raw_mode == "live" else "dry_run" if raw_mode == "dry_run" else "paper"
         self.lock = threading.RLock()
         base = _base_dir()
         if self.mode == "live":
@@ -3522,6 +3892,12 @@ class TradingAccount:
             self.pnl_csv_path = os.path.join(base, "live_pnl_history.csv")
             self.sell_queue_path = os.path.join(base, "live_sell_queue.json")
             self.delete_queue_path = os.path.join(base, "live_delete_queue.json")
+        elif self.mode == "dry_run":
+            self.path = os.path.join(base, "dry_run_state.json")
+            self.csv_path = os.path.join(base, "dry_run_trades.csv")
+            self.pnl_csv_path = os.path.join(base, "dry_run_pnl_history.csv")
+            self.sell_queue_path = os.path.join(base, "dry_run_sell_queue.json")
+            self.delete_queue_path = os.path.join(base, "dry_run_delete_queue.json")
         else:
             self.path = os.path.join(base, cfg.get("state_file") or "state.json")
             self.csv_path = os.path.join(base, cfg.get("trades_csv") or "trades.csv")
@@ -3715,6 +4091,7 @@ class TradingAccount:
     def buy(self, mint, symbol, price, url=None, meta=None):
         if _should_stop():
             return False
+        t_buy_start = time.time()
         meta = meta or {}
         c = self.cfg
         is_pulse = bool(meta.get("pulse_entry")) or _get_scan_mode(c) == "pulse_only"
@@ -3733,6 +4110,7 @@ class TradingAccount:
             tx_buy = ""
             cost_sol = (size / sol_px) if sol_px and sol_px > 0 else 0.0
             extra_pos = {}
+            dry_stage_timings = {}
             if fast_lock:
                 self._in_flight_buys += 1
 
@@ -3798,6 +4176,51 @@ class TradingAccount:
                 if fast_lock:
                     with self.lock:
                         self._in_flight_buys = max(0, self._in_flight_buys - 1)
+        elif self.mode == "dry_run":
+            bridge_url = _bridge_base_url()
+            if bridge_url:
+                buy_payload = {
+                    "mint": mint,
+                    "symbol": symbol,
+                    "tradeSizeUsd": size,
+                    "slippagePct": eff_slip_pct if opt_on(c, "slippage_pct", True) else 1.5,
+                    "solPriceUsd": sol_px,
+                    "dex": meta.get("dex", "?"),
+                    "source": meta.get("source", "?"),
+                    "age_s": meta.get("age_s", 0),
+                    "url": url,
+                }
+                if meta.get("decimals") is not None:
+                    buy_payload["decimals"] = meta.get("decimals")
+                res = bridge_post("/api/sniper/dry-run-buy", buy_payload, timeout=30)
+                if _should_stop():
+                    return False
+                if not isinstance(res, dict) or not res.get("ok"):
+                    err = (res or {}).get("error") or "Dry-run quote/simulation failed"
+                    log(f"✗ DRY_RUN BUY BLOCKED {symbol}: {err}")
+                    if isinstance(res, dict) and res.get("blacklist"):
+                        self.note_rejected(mint)
+                    return False
+                fill = float(res.get("entryPriceUsd") or res.get("quotedPriceUsd") or price)
+                size = float(res.get("costUsd") or size)
+                cost_sol = float(res.get("costSol") or cost_sol)
+                qty = float(res.get("qty") or ((size * (1 - eff_fee_pct / 100.0)) / fill))
+                if isinstance(res.get("stageTimings"), dict):
+                    dry_stage_timings = dict(res["stageTimings"])
+                if _f(res.get("solPriceUsd")):
+                    sol_px = _f(res.get("solPriceUsd"))
+                    self.state["sol_price_usd"] = sol_px
+                extra_pos = {
+                    "decimals": int(res.get("decimals") if res.get("decimals") is not None else 6),
+                    "cost_sol": cost_sol,
+                    "dry_run_simulated": True,
+                    "dry_run_price_impact_pct": _f(res.get("priceImpactPct")),
+                }
+            else:
+                with self.lock:
+                    fill = price
+                    qty = (size * (1 - eff_fee_pct / 100.0)) / fill
+                    extra_pos = {"dry_run_simulated": False}
         else:
             with self.lock:
                 # Record exact live market/quote entry price in Paper Mode (never inflate entry_price above DexScreener candles by max slippage tolerance)
@@ -3896,8 +4319,8 @@ class TradingAccount:
                 tx_buy,
             ])
             sol_hint = f" ({cost_sol:.4f} SOL)" if cost_sol else (f" ({size / sol_px:.4f} SOL)" if sol_px else "")
-            mode_tag = "LIVE BUY" if self.mode == "live" else "SNIPER BUY"
-            tx_hint = f" tx={tx_buy[:8]}..." if tx_buy else ""
+            mode_tag = "LIVE BUY" if self.mode == "live" else "DRY_RUN BUY" if self.mode == "dry_run" else "SNIPER BUY"
+            tx_hint = f" tx={tx_buy[:8]}..." if tx_buy else (" [sim OK, no broadcast]" if self.mode == "dry_run" else "")
             whale_hint = f" [Whale: {smart_hits[0][:6]}...]" if smart_hits else ""
             log(f"✓ {mode_tag} {symbol} [{meta.get('dex', '?')}/{meta.get('source', '?')}] age {meta.get('age_s', 0):.0f}s @ ${fmt_price(fill)}{sol_hint}{whale_hint}{tx_hint}")
             full, cnt, max_pos = self.is_slots_full()
@@ -3905,17 +4328,27 @@ class TradingAccount:
                 self.state["scan_paused"] = True
                 log(f"⏸ Slots full ({cnt}/{max_pos}) — stopped scanning for new coins until a slot frees up.")
             self.save()
-        if self.mode == "paper":
+        if self.mode in ("paper", "dry_run"):
+            buy_elapsed_ms = int(max(1.0, (time.time() - t_buy_start) * 1000.0))
+            merged_timings = {}
+            if isinstance(meta.get("_stage_timings"), dict):
+                merged_timings.update(meta["_stage_timings"])
+            if dry_stage_timings:
+                merged_timings.update(dry_stage_timings)
+            if "totalMs" not in merged_timings:
+                merged_timings["totalMs"] = buy_elapsed_ms + int(merged_timings.get("screenSafetyMs") or 0)
             _append_py_telemetry(
                 self.mode, "BUY", mint, symbol,
                 meta.get("dex", "?"), meta.get("source", "python_sniper"),
-                price, fill, latency_ms=40, jito_protected=False,
+                price, fill, latency_ms=buy_elapsed_ms, jito_protected=False,
+                stage_timings=merged_timings or None,
             )
         return True
 
     def sell(self, mint, price, reason, sell_fraction=1.0):
         if _should_stop():
             return False
+        t_sell_start = time.time()
         c = self.cfg
         fast_lock = self.mode == "live" and opt_on(c, "fast_live_buy_enabled", True)
         eff_slip_pct = float(c.get("slippage_pct", 2.0) or 0.0) if opt_on(c, "slippage_pct", True) else 0.0
@@ -4022,7 +4455,8 @@ class TradingAccount:
                 pos = self.state["positions"].get(mint)
                 if not pos:
                     return False
-                fill = price * (1 - eff_slip_pct / 100.0)
+                # Match Paper Mode buy accounting: execute at exact live quote/market price (slippage_pct is swap tolerance, not a flat fee)
+                fill = price
                 if is_partial:
                     sold_qty = prev_qty * req_frac
                     rem_qty = max(0.0, prev_qty - sold_qty)
@@ -4048,11 +4482,12 @@ class TradingAccount:
             _mark_creator_coin_rugged(mint, str(reason), creator=(pos or {}).get("creator"))
             _mark_social_rugged(mint)
 
-        if self.mode == "paper":
+        if self.mode in ("paper", "dry_run"):
+            sell_elapsed_ms = int(max(1.0, (time.time() - t_sell_start) * 1000.0))
             _append_py_telemetry(
                 self.mode, "SELL", mint, pos.get("symbol", "?"),
                 pos.get("dex", "?"), pos.get("source", "python_sniper"),
-                price, fill, latency_ms=40, jito_protected=False,
+                price, fill, latency_ms=sell_elapsed_ms, jito_protected=False,
             )
 
         with self.lock:
@@ -4111,11 +4546,11 @@ class TradingAccount:
             sol_hint = f" ({pnl / sol_px:+.4f} SOL)" if sol_px else ""
             tx_hint = f" tx={tx_sell[:8]}..." if tx_sell else ""
             if is_partial:
-                mode_tag = "LIVE PARTIAL SELL" if self.mode == "live" else "PARTIAL SELL"
+                mode_tag = "LIVE PARTIAL SELL" if self.mode == "live" else "DRY_RUN PARTIAL SELL" if self.mode == "dry_run" else "PARTIAL SELL"
                 log(f"💰 {mode_tag} {pos['symbol']} ({req_frac * 100:.0f}%) entry ${fmt_price(pos['entry_price'])} -> exit ${fmt_price(fill)} proceeds ${proceeds:.2f} pnl ${pnl:+.2f}{sol_hint} [{reason}]{tx_hint}")
             else:
                 self.state["last_sell_time"] = now_ts
-                mode_tag = "LIVE SELL" if self.mode == "live" else "SELL"
+                mode_tag = "LIVE SELL" if self.mode == "live" else "DRY_RUN SELL" if self.mode == "dry_run" else "SELL"
                 log(f"✗ {mode_tag} {pos['symbol']} entry ${fmt_price(pos['entry_price'])} -> exit ${fmt_price(fill)} pnl ${pnl:.2f}{sol_hint} ({pnl_pct:.1f}%) [{reason}]{tx_hint}")
                 rescan_delay = (
                     max(0, int(self.cfg.get("rescan_delay_after_sell_sec", 0) or 0))
@@ -4191,6 +4626,7 @@ class TradingAccount:
         stall_exit_minutes=0.0,
         stall_max_peak_pct=5.0,
         stall_max_pnl_pct=2.0,
+        min_profit_gain_pct=0.0,
     ):
         """Return (reason_or_none, trailing_active, drop_from_peak_pnl_pct)."""
         if not entry or entry <= 0 or not price or price <= 0:
@@ -4198,6 +4634,7 @@ class TradingAccount:
         tp = float(tp or 0.0)
         trail = float(trail or 0.0)
         sl = max(0.0, float(stop_loss_pct or 0.0))
+        profit_floor = max(0.0, float(min_profit_gain_pct or 0.0))
         peak = max(float(entry), float(peak_price or entry), float(price))
         change_pct = round((price / entry - 1.0) * 100.0, 6)
         peak_chg_pct = round((peak / entry - 1.0) * 100.0, 6)
@@ -4225,16 +4662,16 @@ class TradingAccount:
         if recover_principal_enabled:
             if not principal_recovered:
                 trailing_active = tp > 0.0 and trail > 0.0 and peak_chg_pct >= tp
-                if tp > 0.0 and change_pct >= tp:
+                if tp > 0.0 and change_pct >= max(tp, profit_floor):
                     pct_int = int(round(max(5.0, min(95.0, float(recover_sell_pct or 50.0)))))
                     return f"principal_recovery_{pct_int}pct", (trail > 0.0), drop_from_peak_pct
-                # If TP spike armed trailing stop before partial sell could fill and price pulled back >= trail, still exit in profit!
-                if trailing_active and change_pct > 0.0 and drop_from_peak_pct >= trail:
+                # If TP spike armed trailing stop before partial sell could fill and price pulled back >= trail, still exit strictly in profit!
+                if trailing_active and change_pct > profit_floor and drop_from_peak_pct >= trail:
                     return f"trailing_stop_{trail:g}", True, drop_from_peak_pct
             else:
                 # Principal is safely recovered — remaining bag rides with trailing stop + optional scale-out ladder
                 trailing_active = trail > 0.0
-                if trail > 0.0 and change_pct > 0.0 and drop_from_peak_pct >= trail:
+                if trail > 0.0 and change_pct > profit_floor and drop_from_peak_pct >= trail:
                     return f"trailing_stop_{trail:g}", True, drop_from_peak_pct
                 step = float(scale_out_step_gain_pct or 0.0)
                 sell_pct = float(scale_out_sell_pct or 0.0)
@@ -4243,11 +4680,11 @@ class TradingAccount:
         elif trail > 0.0:
             arm_pct = cls.trailing_stop_arm_pct(tp, trail)
             trailing_active = peak_chg_pct >= arm_pct
-            if trailing_active and change_pct > 0.0 and drop_from_peak_pct >= trail:
+            if trailing_active and change_pct > profit_floor and drop_from_peak_pct >= trail:
                 return f"trailing_stop_{trail:g}", True, drop_from_peak_pct
         else:
             trailing_active = False
-            if tp > 0.0 and change_pct >= tp:
+            if tp > 0.0 and change_pct >= max(tp, profit_floor):
                 return f"take_profit_{tp:g}", False, drop_from_peak_pct
 
         # 3. Stop loss (protects against slow rugs / post-entry dumps)
@@ -4340,11 +4777,12 @@ class TradingAccount:
             pos["low_price"] = min(pos.get("low_price", entry), price)
             change = (price / entry - 1) * 100
             pos["pnl_pct"] = round(change, 2)
-            fill = price * (1 - eff_slip_pct / 100.0)
-            proceeds = pos["qty"] * fill * (1 - eff_fee_pct / 100.0)
-            pos["pnl_usd"] = round(proceeds - pos["cost"], 4)
             pos["peak_pct"] = round((pos["peak_price"] / entry - 1) * 100, 2)
             pos["low_pct"] = round((pos["low_price"] / entry - 1) * 100, 2)
+            eff_exit_slip = 0.0 if self.mode in ("paper", "dry_run") else eff_slip_pct
+            fill = price * (1 - eff_exit_slip / 100.0)
+            proceeds = pos["qty"] * fill * (1 - eff_fee_pct / 100.0)
+            pos["pnl_usd"] = round(proceeds - pos["cost"], 4)
 
             entry_liq = pos.get("entry_liquidity_usd")
             cur_liq = pos.get("current_liquidity_usd")
@@ -4409,6 +4847,10 @@ class TradingAccount:
                 eff_stall_min = max(0.0, float(self.cfg.get("stall_exit_minutes", 0.0) or 0.0)) if opt_on(self.cfg, "stall_exit_minutes", True) else 0.0
             eff_recover_enabled = False if pos_is_pulse else recover_enabled
 
+            eff_exit_slip_pct = 0.0 if self.mode in ("paper", "dry_run") else eff_slip_pct
+            rt_ret = (1.0 - eff_fee_pct / 100.0) * (1.0 - eff_exit_slip_pct / 100.0) * (1.0 - eff_fee_pct / 100.0)
+            min_profit_gain_pct = ((1.0 / max(0.5, rt_ret)) - 1.0) * 100.0 + 0.25
+
             held_min = max(0.0, (now_ts - pos["opened"]) / 60.0)
             reason, trailing_active, _drop_pct = self.evaluate_exit_signal(
                 entry,
@@ -4433,10 +4875,12 @@ class TradingAccount:
                 liq_drop_confirmed=liq_drop_confirmed,
                 curve_sol_drained=curve_sol_drained,
                 stall_exit_minutes=eff_stall_min,
+                min_profit_gain_pct=min_profit_gain_pct,
             )
             was_active = bool(pos.get("trailing_active"))
             pos["trailing_active"] = trailing_active
-            pos["trailing_floor_pct"] = round(max(0.01, pos["peak_pct"] - eff_trail), 2) if (trailing_active and eff_trail > 0) else None
+            floor_base = max(0.01, round(min_profit_gain_pct, 2))
+            pos["trailing_floor_pct"] = round(max(floor_base, pos["peak_pct"] - eff_trail), 2) if (trailing_active and eff_trail > 0) else None
             if trailing_active and not was_active and not str(reason or "").startswith("principal_recovery"):
                 log(f"🎯 Trailing stop ARMED for {pos['symbol']}: peak +{pos['peak_pct']:.1f}% | exit floor +{pos['trailing_floor_pct']:.1f}% (-{eff_trail:g}% from peak PnL)")
 
@@ -4589,6 +5033,7 @@ def scan_and_buy(acct, cfg):
             log(f"⏸ Losing-Streak Throttle Pause active ({int((streak or {}).get('losses', 0))} consecutive losses) — cooling down.")
         return
 
+    _evaluate_rejection_outcomes(cfg)
     ok, why = acct.can_open()
     if not ok:
         if time.time() - _last_block_log[0] > 30:
@@ -4597,6 +5042,7 @@ def scan_and_buy(acct, cfg):
         return
     if _should_stop():
         return
+    t_scan_start = time.time()
     fresh = fetch_candidate_mints(cfg)
     if not fresh or _should_stop(): return
     with _stats_lock: _stats["cands"] += len(fresh)
@@ -4678,6 +5124,9 @@ def scan_and_buy(acct, cfg):
                 with _seen_lock:
                     _too_old_mints[mint] = time.time()
             with _stats_lock: _stats["rejects"][code] = _stats["rejects"].get(code, 0) + 1
+            _src_label = _src_of.get(mint, "")
+            _update_candidate_queue(mint, symbol, "REJECT", [code], f"{code}: {detail}", pair=pair, source=_src_label)
+            _record_rejection_outcome(mint, symbol, code, f"{code}: {detail}", pair=pair)
             if pulse_sig and _get_scan_mode(cfg) == "pulse_only":
                 dkey = f"pulse:{mint}:{code}"
                 now_log = time.time()
@@ -4718,6 +5167,7 @@ def scan_and_buy(acct, cfg):
 
     # 2. Run parallel hard_rug_check across up to 8 ranked launches simultaneously, then batch-refresh prices once before buying
     t_screen_start = time.time()
+    detect_to_screen_ms = int(max(0.0, (t_screen_start - t_scan_start) * 1000.0))
     pre_screened = {}
     if opt_on(cfg, "parallel_rug_screen_enabled", True) and len(ranked) > 1:
         top_batch = ranked[:min(8, len(ranked))]
@@ -4762,6 +5212,10 @@ def scan_and_buy(acct, cfg):
             rok, rwhy = pre_screened[mint]
         else:
             rok, rwhy = hard_rug_check(mint, cfg, age_s, pair=pair)
+        cand_score = score_candidate(pair, cfg, now_ms)
+        rug_res = pair.get("_rug_result") if isinstance(pair.get("_rug_result"), dict) else {}
+        cluster_meta = rug_res.get("cluster_analysis") if isinstance(rug_res.get("cluster_analysis"), dict) else None
+        src_label = _src_of.get(mint, "")
         if not rok:
             with _stats_lock: _stats["rug"] += 1
             if _is_transient_rug_error(rwhy):
@@ -4770,8 +5224,11 @@ def scan_and_buy(acct, cfg):
                     for km in [km for km, exp_ts in _transient_rug_cooldown.items() if exp_ts <= now_cd]:
                         _transient_rug_cooldown.pop(km, None)
                 _transient_rug_cooldown[mint] = now_cd + 20.0
-                log(f"⏳ RUG RETRY {symbol}: {rwhy} (retrying in 20s — not blacklisted)")
+                _update_candidate_queue(mint, symbol, "WATCH", ["transient_hold"], rwhy, score=cand_score, cluster_meta=cluster_meta, pair=pair, source=src_label)
+                log(f"⏳ RUG RETRY {symbol}: {rwhy} (WATCH hold 20s — not auto-bought)")
             else:
+                _update_candidate_queue(mint, symbol, "REJECT", ["hard_rug_check"], rwhy, score=cand_score, cluster_meta=cluster_meta, pair=pair, source=src_label)
+                _record_rejection_outcome(mint, symbol, "hard_rug_check", rwhy, pair=pair)
                 log(f"✗ RUG REJECT {symbol}: {rwhy}")
                 acct.note_rejected(mint)
                 _note_symbol_cooldown(symbol, cfg)
@@ -4784,9 +5241,12 @@ def scan_and_buy(acct, cfg):
             open_stems = sum(1 for op in acct.state["positions"].values() if _extract_ticker_stem(op.get("symbol", "")) == cand_stem)
             if open_stems >= max_same:
                 with _stats_lock: _stats["rejects"]["narrative_cap"] = _stats["rejects"].get("narrative_cap", 0) + 1
+                _update_candidate_queue(mint, symbol, "REJECT", ["narrative_cap"], f"narrative stem '{cand_stem}' cap ({open_stems}/{max_same})", score=cand_score, cluster_meta=cluster_meta, pair=pair, source=src_label)
+                _record_rejection_outcome(mint, symbol, "narrative_cap", f"narrative stem '{cand_stem}' cap ({open_stems}/{max_same})", pair=pair)
                 if opt_on(cfg, "log_rejects", False):
                     log(f"– {symbol} skipped: narrative stem '{cand_stem}' cap ({open_stems}/{max_same})")
                 continue
+        _update_candidate_queue(mint, symbol, "PASS", ["all_checks_passed"], "ok", score=cand_score, cluster_meta=cluster_meta, pair=pair, source=src_label)
         ready_candidates.append((mint, pair, symbol, age_s))
         if len(ready_candidates) >= collect_limit:
             break
@@ -4950,6 +5410,8 @@ def scan_and_buy(acct, cfg):
         c_stats = pair.get("_creator_stats") if isinstance(pair.get("_creator_stats"), dict) else {}
         pp_dict = pair.get("_pumpportal") if isinstance(pair.get("_pumpportal"), dict) else {}
         c_addr = pair.get("_creator") or c_stats.get("creator") or pp_dict.get("creator") or ""
+        rug_meta = pair.get("_rug_result") if isinstance(pair.get("_rug_result"), dict) else {}
+        cluster_ms_val = int(rug_meta.get("cluster_ms") or 0)
         meta = {
             "dex": pair.get("dexId") or "?",
             "source": f"pulse_{(pulse_sig or {}).get('stage', 'stage3')}" if pulse_sig else ("alpha_signal" if alpha_sig else _src_of.get(mint, "?")),
@@ -4976,6 +5438,11 @@ def scan_and_buy(acct, cfg):
             "liq_source": "pumpportal" if pair.get("_synthetic") else "dexscreener",
             "decimals": _last_mint_decimals.get(mint),
             "size_mult": total_size_mult,
+            "_stage_timings": {
+                "detectToScreenMs": detect_to_screen_ms,
+                "screenSafetyMs": screen_elapsed_ms,
+                "clusterMs": cluster_ms_val,
+            },
         }
         if acct.buy(mint, symbol, price, pair.get("url"), meta):
             with _stats_lock: _stats["bought"] += 1
@@ -5360,7 +5827,7 @@ def run(once=False):
 
     _register_stop_signals()
     mode = (os.environ.get("SNIPER_MODE") or CONFIG.get("mode") or "paper").strip().lower()
-    mode = "live" if mode == "live" else "paper"
+    mode = "live" if mode == "live" else "dry_run" if mode == "dry_run" else "paper"
     if not once:
         _write_pid_file(mode)
 
@@ -5374,7 +5841,13 @@ def run(once=False):
     if mode == "live":
         acct.sync_live_wallet(force=True)
     sol_banner = f" | SOL=${sol_px:.2f}" if sol_px else ""
-    mode_banner = "LIVE MODE — REAL SOLANA WALLET" if mode == "live" else "PAPER MODE"
+    mode_banner = (
+        "LIVE MODE — REAL SOLANA WALLET"
+        if mode == "live"
+        else "DRY_RUN MODE — LIVE QUOTES + TX SIMULATION (NO BROADCAST)"
+        if mode == "dry_run"
+        else "PAPER MODE"
+    )
     log(f"=== MULTI-SOURCE SNIPER STARTED ({mode_banner}) ===")
     if mode == "live":
         bal_sol = acct.state.get("wallet_sol")

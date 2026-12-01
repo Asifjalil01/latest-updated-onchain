@@ -933,9 +933,10 @@ export function createApiRouter(orchestrator: BotOrchestrator, apiToken: string)
   });
 
   router.post('/sniper/mode', async (req: Request, res: Response) => {
-    const mode = req.body?.mode === 'live' ? 'live' : req.body?.mode === 'paper' ? 'paper' : null;
+    const rawMode = String(req.body?.mode || '').trim().toLowerCase();
+    const mode = rawMode === 'live' ? 'live' : rawMode === 'dry_run' ? 'dry_run' : rawMode === 'paper' ? 'paper' : null;
     if (!mode) {
-      res.status(400).json({ error: 'Invalid mode (expected paper | live)' });
+      res.status(400).json({ error: 'Invalid mode (expected paper | dry_run | live)' });
       return;
     }
     res.json(await sniperManager.switchMode(mode));
@@ -965,6 +966,30 @@ export function createApiRouter(orchestrator: BotOrchestrator, apiToken: string)
           ? Number(req.body.decimals)
           : undefined,
       dex: typeof req.body?.dex === 'string' ? req.body.dex : undefined,
+    });
+    res.json(result);
+  });
+
+  router.post('/sniper/dry-run-buy', async (req: Request, res: Response) => {
+    const mint = typeof req.body?.mint === 'string' ? req.body.mint.trim() : '';
+    const symbol = typeof req.body?.symbol === 'string' ? req.body.symbol : '?';
+    const tradeSizeUsd = Number(req.body?.tradeSizeUsd || 0);
+    if (!mint || !Number.isFinite(tradeSizeUsd) || tradeSizeUsd <= 0) {
+      res.status(400).json({ ok: false, error: 'mint and positive tradeSizeUsd required' });
+      return;
+    }
+    const result = await sniperManager.executeDryRunBuy({
+      mint,
+      symbol,
+      tradeSizeUsd,
+      slippagePct: req.body?.slippagePct !== undefined ? Number(req.body.slippagePct) : undefined,
+      solPriceUsd: req.body?.solPriceUsd !== undefined ? Number(req.body.solPriceUsd) : undefined,
+      decimals:
+        req.body?.decimals !== undefined && req.body?.decimals !== null && Number.isFinite(Number(req.body.decimals))
+          ? Number(req.body.decimals)
+          : undefined,
+      dex: typeof req.body?.dex === 'string' ? req.body.dex : undefined,
+      userPublicKey: typeof req.body?.userPublicKey === 'string' ? req.body.userPublicKey : undefined,
     });
     res.json(result);
   });
@@ -1129,6 +1154,7 @@ export function createApiRouter(orchestrator: BotOrchestrator, apiToken: string)
       whale_held_mints: feed.whale_held_mints,
       alpha_signals: feed.alpha_signals,
       pulse_signals: feed.pulse_signals,
+      early_buyers_by_mint: feed.early_buyers_by_mint,
     });
   });
 
@@ -1175,9 +1201,17 @@ export function createApiRouter(orchestrator: BotOrchestrator, apiToken: string)
     res.json({ ok: true, scorecard: sniperManager.getTelemetryScorecard() });
   });
 
+  router.get('/sniper/candidate-queue', (_req: Request, res: Response) => {
+    res.json(sniperManager.getCandidateQueue());
+  });
+
+  router.get('/sniper/outcomes', (_req: Request, res: Response) => {
+    res.json(sniperManager.getRejectionOutcomes());
+  });
+
   router.post('/sniper/backtest', (req: Request, res: Response) => {
     const schema = z.object({
-      mode: z.enum(['paper', 'live']).optional(),
+      mode: z.enum(['paper', 'dry_run', 'live']).optional(),
       lookbackHours: z.number().min(0).max(8760).optional(),
       takeProfitPct: z.number().min(1).max(5000),
       stopLossPct: z.number().min(1).max(99),

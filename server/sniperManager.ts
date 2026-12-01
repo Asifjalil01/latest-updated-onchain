@@ -21,12 +21,17 @@ import type { BotOrchestrator } from './engine/pipeline';
 import { DefaultLiveTxAdapter, type LiveTxAdapter } from './engine/liveEngine';
 import { WSOL_MINT } from './providers/jupiter';
 import { injectDontFrontMarker } from './providers/proSignals';
+import type {
+  CandidateQueueEntry,
+  RejectionOutcomeRecord,
+  StageLatencyBreakdown,
+} from './types';
 
 const SNIPER_ATA_RENT_SOL = 0.00203928;
 
 const SNIPER_DIR = path.resolve(process.cwd(), 'sniper');
 
-export type SniperMode = 'paper' | 'live';
+export type SniperMode = 'paper' | 'live' | 'dry_run';
 
 export interface SniperLogEntry {
   id: string;
@@ -51,6 +56,15 @@ export function getSniperFilePaths(mode: SniperMode, baseDir = SNIPER_DIR): Snip
       pnlCsv: path.join(baseDir, 'live_pnl_history.csv'),
       sellQueueFile: path.join(baseDir, 'live_sell_queue.json'),
       deleteQueueFile: path.join(baseDir, 'live_delete_queue.json'),
+    };
+  }
+  if (mode === 'dry_run') {
+    return {
+      stateFile: path.join(baseDir, 'dry_run_state.json'),
+      tradesCsv: path.join(baseDir, 'dry_run_trades.csv'),
+      pnlCsv: path.join(baseDir, 'dry_run_pnl_history.csv'),
+      sellQueueFile: path.join(baseDir, 'dry_run_sell_queue.json'),
+      deleteQueueFile: path.join(baseDir, 'dry_run_delete_queue.json'),
     };
   }
   return {
@@ -268,6 +282,7 @@ export class SniperManager {
   private lastAlphaDiscoverAtMs = 0;
   private alphaDiscoverInFlight = false;
   private manualAlphaSnipes = new Map<string, number>();
+  private liveBuyInFlightMints = new Set<string>();
 
   constructor(options?: { baseDir?: string; startTimers?: boolean }) {
     this.baseDir = options?.baseDir || SNIPER_DIR;
@@ -562,7 +577,10 @@ export class SniperManager {
 
   public getMode(settings?: Record<string, any>): SniperMode {
     const s = settings ?? this.readSettings();
-    return String(s.mode || 'paper').toLowerCase() === 'live' ? 'live' : 'paper';
+    const raw = String(s.mode || 'paper').toLowerCase();
+    if (raw === 'live') return 'live';
+    if (raw === 'dry_run') return 'dry_run';
+    return 'paper';
   }
 
   private async fetchJsonWithTimeout(url: string, timeoutMs = 4000, headers?: Record<string, string>): Promise<any | null> {
@@ -825,9 +843,12 @@ export class SniperManager {
 
       const nowSec = Date.now() / 1000;
       freshState.last_price_time = nowSec;
-      const slippage = isPyOptionEnabled(settings, 'slippage_pct', true)
-        ? Number(settings.slippage_pct ?? 2.0) / 100
-        : 0;
+      const slippage =
+        mode === 'paper'
+          ? 0
+          : isPyOptionEnabled(settings, 'slippage_pct', true)
+            ? Number(settings.slippage_pct ?? 2.0) / 100
+            : 0;
       const fee = isPyOptionEnabled(settings, 'fee_pct', true)
         ? Number(settings.fee_pct ?? 1.0) / 100
         : 0;
@@ -893,7 +914,7 @@ export class SniperManager {
       recover_principal_sell_pct: 50.0,
       scale_out_sell_pct: 25.0,
       scale_out_step_gain_pct: 100.0,
-      auto_rug_exit: false,
+      auto_rug_exit: true,
       rug_liq_drop_pct: 50.0,
       max_hold_minutes: 60,
       min_age_minutes: 0,
@@ -910,7 +931,7 @@ export class SniperManager {
       min_holders: 0,
       use_rugcheck: true,
       strict_rugcheck: true,
-      require_lp_locked: false,
+      require_lp_locked: true,
       block_insider_bundles: true,
       block_creator_dump: true,
       check_creator_history: true,
@@ -925,7 +946,7 @@ export class SniperManager {
       use_jupiter_recent: true,
       use_jupiter_price: true,
       use_real_swap_quotes: true,
-      use_dex_profiles: true,
+      use_dex_profiles: false,
       use_pumpportal: true,
       use_promoted_feeds: false,
       axiom_pulse_migrated_only_enabled: false,
@@ -941,9 +962,9 @@ export class SniperManager {
       parallel_rug_screen_enabled: true,
       jupiter_quota_guard_enabled: true,
       direct_dex_fallback_enabled: true,
-      anti_rug_tight_score_enabled: false,
+      anti_rug_tight_score_enabled: true,
       anti_rug_pool_depth_check_enabled: true,
-      anti_rug_sell_sim_enabled: false,
+      anti_rug_sell_sim_enabled: true,
       anti_rug_copycat_cooldown_enabled: true,
       early_rug_shield_enabled: true,
       python_binary_path: 'auto',
@@ -1097,8 +1118,8 @@ export class SniperManager {
       pulse_jito_tip_sol: 0.0005,
       min_age_minutes: 0.5,
       pulse_min_age_minutes: 0.5,
-      max_age_minutes: 120.0,
-      pulse_max_age_minutes: 120.0,
+      max_age_minutes: 15.0,
+      pulse_max_age_minutes: 15.0,
       min_buys_m5: 15,
       pulse_min_buys_m5: 15,
       min_buy_sell_ratio_m5: 1.15,
@@ -1109,8 +1130,13 @@ export class SniperManager {
       pulse_max_price_change_m5_pct: 150.0,
       rugcheck_max_score: 45.0,
       pulse_rugcheck_max_score: 45.0,
-      strict_rugcheck: false,
-      pulse_strict_rugcheck: false,
+      strict_rugcheck: true,
+      pulse_strict_rugcheck: true,
+      require_lp_locked: true,
+      auto_rug_exit: true,
+      anti_rug_tight_score_enabled: true,
+      anti_rug_sell_sim_enabled: true,
+      use_dex_profiles: false,
       pulse_stage2_min_curve_pct: 25.0,
       pulse_stage2_max_curve_pct: 65.0,
       pulse_stage2_min_real_sol: 15.0,
@@ -1220,9 +1246,12 @@ export class SniperManager {
             pos.pnl_pct = Number(((pos.current_price / pos.entry_price - 1) * 100).toFixed(2));
           }
           if (pos.pnl_usd === undefined || pos.pnl_usd === null) {
-            const slippage = isPyOptionEnabled(settings, 'slippage_pct', true)
-              ? Number(settings.slippage_pct ?? 2.0) / 100
-              : 0;
+            const slippage =
+              mode === 'paper'
+                ? 0
+                : isPyOptionEnabled(settings, 'slippage_pct', true)
+                  ? Number(settings.slippage_pct ?? 2.0) / 100
+                  : 0;
             const fee = isPyOptionEnabled(settings, 'fee_pct', true)
               ? Number(settings.fee_pct ?? 1.0) / 100
               : 0;
@@ -1429,7 +1458,7 @@ export class SniperManager {
   }
 
   public async switchMode(targetMode: SniperMode) {
-    const cleanMode: SniperMode = targetMode === 'live' ? 'live' : 'paper';
+    const cleanMode: SniperMode = targetMode === 'live' ? 'live' : targetMode === 'dry_run' ? 'dry_run' : 'paper';
     if (this.running) {
       this.stop();
     }
@@ -1439,6 +1468,8 @@ export class SniperManager {
     if (cleanMode === 'live') {
       await this.refreshLiveWalletInfo(true);
       this.appendLog('INFO', 'Switched Python Sniper Bot to LIVE mode (real Solana wallet via Jupiter Swap).');
+    } else if (cleanMode === 'dry_run') {
+      this.appendLog('INFO', 'Switched Python Sniper Bot to DRY_RUN mode (simulated pipeline and quotes without broadcast).');
     } else {
       this.appendLog('INFO', 'Switched Python Sniper Bot to PAPER mode (simulated trading).');
     }
@@ -1446,7 +1477,7 @@ export class SniperManager {
       ok: true,
       mode: cleanMode,
       live_wallet: this.getLiveWalletSnapshot(),
-      message: cleanMode === 'live' ? 'Switched Python Sniper to LIVE mode' : 'Switched Python Sniper to PAPER mode',
+      message: `Switched Python Sniper to ${cleanMode.toUpperCase()} mode`,
     };
   }
 
@@ -3515,6 +3546,7 @@ export class SniperManager {
       tsMs: number;
       pair?: any;
     }>;
+    early_buyers_by_mint?: Record<string, Array<{ wallet: string; solAmount: number; tsMs: number }>>;
   } {
     const settings = this.readSettings();
     const scanMode = String(settings.smart_money_scan_mode || 'both').trim().toLowerCase();
@@ -3661,6 +3693,7 @@ export class SniperManager {
         whale_held_mints,
         alpha_signals,
         pulse_signals,
+        early_buyers_by_mint: {} as Record<string, Array<{ wallet: string; solAmount: number; tsMs: number }>>,
       };
     }
     const usePump = isPyOptionEnabled(settings, 'use_pumpportal', true) && settings.use_pumpportal !== false;
@@ -3819,6 +3852,21 @@ export class SniperManager {
       smActive && typeof pp.drainRecentSmartBuys === 'function'
         ? pp.drainRecentSmartBuys(120_000)
         : [];
+    const early_buyers_by_mint: Record<string, Array<{ wallet: string; solAmount: number; tsMs: number }>> = {};
+    if (typeof pp.getEarlyBuyers === 'function') {
+      const clusterTargets = Array.from(
+        new Set([
+          ...mints,
+          ...pairs.map((p: any) => String(p?.baseToken?.address || '').trim()).filter(Boolean),
+        ])
+      ).slice(0, 60);
+      for (const m of clusterTargets) {
+        const eb = pp.getEarlyBuyers(m, 15);
+        if (Array.isArray(eb) && eb.length > 0) {
+          early_buyers_by_mint[m] = eb;
+        }
+      }
+    }
     return {
       mints,
       pairs,
@@ -3829,6 +3877,7 @@ export class SniperManager {
       whale_held_mints,
       alpha_signals,
       pulse_signals,
+      early_buyers_by_mint,
     };
   }
 
@@ -4059,11 +4108,12 @@ export class SniperManager {
         ...(cleanScanMode === 'smart_money_only' ? { smart_money_enabled: true } : {}),
         ...(cleanScanMode === 'alpha_signal_only' ? { alpha_signal_auto_find: true } : {}),
         ...(cleanScanMode === 'pulse_only' ? { pulse_auto_find: true } : {}),
-        mode: newSettings.mode === 'live' || current.mode === 'live'
-          ? newSettings.mode === 'paper'
-            ? 'paper'
-            : 'live'
-          : 'paper',
+        mode: (() => {
+          const reqMode = String(newSettings.mode ?? current.mode ?? 'paper').toLowerCase();
+          if (reqMode === 'live') return 'live';
+          if (reqMode === 'dry_run') return 'dry_run';
+          return 'paper';
+        })(),
         enabled_platforms: Array.isArray(newSettings.enabled_platforms)
           ? Array.from(
               new Set(
@@ -4328,14 +4378,14 @@ export class SniperManager {
       if (mode === 'live') {
         return {
           ok: false,
-          message: 'Live trade ledger and real wallet balance cannot be reset. Switch to PAPER mode to reset simulated funds.',
+          message: 'Live trade ledger and real wallet balance cannot be reset. Switch to PAPER or DRY_RUN mode to reset simulated funds.',
         };
       }
       this.stateRevision += 1;
-      const { stateFile, tradesCsv, sellQueueFile, deleteQueueFile } = getSniperFilePaths('paper', this.baseDir);
+      const { stateFile, tradesCsv, pnlCsv, sellQueueFile, deleteQueueFile } = getSniperFilePaths(mode, this.baseDir);
       const startCash = typeof settings.start_balance_usd === 'number' ? settings.start_balance_usd : 50.0;
       const freshState = {
-        mode: 'paper',
+        mode,
         cash: startCash,
         wallet_sol: null,
         positions: {},
@@ -4352,10 +4402,12 @@ export class SniperManager {
       };
       this.writeStateAtomic(stateFile, freshState);
       if (fs.existsSync(tradesCsv)) fs.unlinkSync(tradesCsv);
+      if (fs.existsSync(pnlCsv)) fs.unlinkSync(pnlCsv);
       if (fs.existsSync(sellQueueFile)) fs.unlinkSync(sellQueueFile);
       if (fs.existsSync(deleteQueueFile)) fs.unlinkSync(deleteQueueFile);
-      this.appendLog('INFO', `Python bot paper account reset (cash set to $${startCash.toFixed(2)}, trades cleared).`);
-      return { ok: true, message: `Paper account reset with $${startCash.toFixed(2)} start balance` };
+      const label = mode === 'dry_run' ? 'Dry Run' : 'Paper';
+      this.appendLog('INFO', `Python bot ${label} account reset (cash set to $${startCash.toFixed(2)}, trades cleared).`);
+      return { ok: true, message: `${label} account reset with $${startCash.toFixed(2)} start balance` };
     } catch (err) {
       return { ok: false, message: err instanceof Error ? err.message : 'Error resetting account' };
     }
@@ -4396,8 +4448,21 @@ export class SniperManager {
       return { ok: false, error: 'Live wallet signer is locked. Unlock your wallet in Wallets & Signer first.' };
     }
 
+    const cleanMint = String(params.mint || '').trim();
+    if (!cleanMint) {
+      return { ok: false, error: 'Missing mint address.' };
+    }
+    if (this.liveBuyInFlightMints.has(cleanMint)) {
+      return { ok: false, error: `Buy already in progress for ${params.symbol || cleanMint}; skipping duplicate.` };
+    }
+
+    this.liveBuyInFlightMints.add(cleanMint);
     this.liveSwapActiveCount += 1;
     const buyStartMs = Date.now();
+    let quoteMs = 0;
+    let simMs = 0;
+    let signSubmitMs = 0;
+    let confirmMs = 0;
     try {
 
     let solPriceUsd =
@@ -4424,6 +4489,7 @@ export class SniperManager {
       ? (params.slippagePct ?? 2.0)
       : 2.0;
     const slippageBps = Math.min(2500, Math.max(50, Math.round(effectiveSlipPct * 100)));
+    const maxAllowedImpactPct = Math.max(effectiveSlipPct * 1.5, 15);
 
     const fastBuyEnabled =
       isPyOptionEnabled(savedSettings, 'fast_live_buy_enabled', true) &&
@@ -4437,8 +4503,7 @@ export class SniperManager {
         : null;
 
     // 1-3. Run wallet SOL check (when cache is stale or tight), existing-balance check,
-    // on-chain mint inspection (skipped when fast_live_buy_enabled has pre-verified decimals from Python),
-    // AND Jupiter buy quote concurrently in one parallel batch.
+    // full on-chain mint authority/extension inspection, AND Jupiter buy quote concurrently.
     const hasFreshSufficientBal =
       this.liveWalletBalanceSol !== null &&
       Date.now() - this.liveWalletUpdatedAt < 10_000 &&
@@ -4453,16 +4518,15 @@ export class SniperManager {
           }))
         : Promise.resolve(null);
 
-    const inspectPromise =
-      fastBuyEnabled && preDecimals !== null
-        ? Promise.resolve({ decimals: preDecimals })
-        : typeof rpcPool.inspectTokenOnChain === 'function'
-          ? rpcPool.inspectTokenOnChain(params.mint).catch(() => null)
-          : Promise.resolve(null);
+    const inspectPromise: Promise<any> =
+      (!fastBuyEnabled || preDecimals === null) && typeof rpcPool.inspectTokenOnChain === 'function'
+        ? rpcPool.inspectTokenOnChain(cleanMint).catch(() => null)
+        : Promise.resolve(preDecimals !== null ? { decimals: preDecimals } : null);
 
+    const quoteStartMs = Date.now();
     const [balRes, preBal, mintInfo, quote] = await Promise.all([
       solBalPromise,
-      rpcPool.getAgreedTokenBalanceUi(owner, params.mint).catch(() => ({
+      rpcPool.getAgreedTokenBalanceUi(owner, cleanMint).catch(() => ({
         agreed: false,
         balanceUi: null,
         readings: [],
@@ -4473,7 +4537,7 @@ export class SniperManager {
       jupiter
         .getQuote({
           inputMint: WSOL_MINT,
-          outputMint: params.mint,
+          outputMint: cleanMint,
           amountRaw,
           slippageBps,
           allowRelaxFallback: true,
@@ -4481,6 +4545,29 @@ export class SniperManager {
         })
         .catch(() => null),
     ]);
+    quoteMs = Math.max(1, Date.now() - quoteStartMs);
+
+    if (mintInfo?.mintAuthorityRevoked === false) {
+      return {
+        ok: false,
+        blacklist: true,
+        error: `Pre-buy authority check blocked ${params.symbol}: active mint authority.`,
+      };
+    }
+    if (mintInfo?.freezeAuthorityRevoked === false) {
+      return {
+        ok: false,
+        blacklist: true,
+        error: `Pre-buy authority check blocked ${params.symbol}: active freeze authority.`,
+      };
+    }
+    if (Array.isArray(mintInfo?.disallowedExtensions) && mintInfo.disallowedExtensions.length > 0) {
+      return {
+        ok: false,
+        blacklist: true,
+        error: `Pre-buy authority check blocked ${params.symbol}: Token-2022 extension ${mintInfo.disallowedExtensions.join(', ')}.`,
+      };
+    }
 
     if (balRes) {
       const knownBal = balRes.agreed
@@ -4524,6 +4611,27 @@ export class SniperManager {
           ? execFees.jitoTipLamports / LAMPORTS_PER_SOL
           : 0.0002;
 
+    const simulateBeforeSign = async (versionedTx: VersionedTransaction): Promise<{ ok: boolean; error?: string }> => {
+      if (typeof this.txAdapter?.simulateTransaction !== 'function') {
+        return { ok: true };
+      }
+      const simStart = Date.now();
+      const simRes = await this.txAdapter.simulateTransaction(versionedTx.serialize());
+      simMs += Math.max(1, Date.now() - simStart);
+      if (!simRes?.ok) {
+        const errText =
+          typeof simRes?.error === 'string' && simRes.error
+            ? simRes.error
+            : typeof simRes?.err === 'string'
+              ? simRes.err
+              : simRes?.err
+                ? JSON.stringify(simRes.err)
+                : 'Pre-buy transaction simulation failed';
+        return { ok: false, error: errText };
+      }
+      return { ok: true };
+    };
+
     const buildAndSignBuy = async (
       initialQuote: any,
       attemptSlippageBps: number
@@ -4533,12 +4641,21 @@ export class SniperManager {
       quoteUsed?: any;
       error?: string;
     }> => {
-      let q = initialQuote;
+      const q = initialQuote;
       let jupErr: string | null = null;
 
       if (!q || Number(q.outAmount) <= 0) {
         const detail = typeof jupiter.getLastQuoteError === 'function' ? jupiter.getLastQuoteError() : null;
         jupErr = `No Jupiter buy route available (${detail || 'route not found'})`;
+      } else if (
+        q.priceImpactPct !== undefined &&
+        Number.isFinite(Number(q.priceImpactPct)) &&
+        Number(q.priceImpactPct) > maxAllowedImpactPct
+      ) {
+        return {
+          ok: false,
+          error: `Price impact too high (${Number(q.priceImpactPct).toFixed(2)}% > ${maxAllowedImpactPct.toFixed(1)}% max)`,
+        };
       } else {
         try {
           const swapTxResp = await jupiter.buildSwapTransaction({
@@ -4553,6 +4670,10 @@ export class SniperManager {
           const txBytes = Buffer.from(swapTxResp.swapTransaction, 'base64');
           const versionedTx = VersionedTransaction.deserialize(txBytes);
           if (jitoDontFrontOn) injectDontFrontMarker(versionedTx);
+          const simCheck = await simulateBeforeSign(versionedTx);
+          if (!simCheck.ok) {
+            return { ok: false, error: simCheck.error || 'Pre-buy simulation failed' };
+          }
           await signer.signVersionedTransaction(versionedTx);
           return { ok: true, rawSigned: versionedTx.serialize(), quoteUsed: q };
         } catch (err) {
@@ -4569,7 +4690,7 @@ export class SniperManager {
             const ppRaw = await jupiter.buildPumpPortalSwapTransaction({
               userPublicKey: owner,
               action: 'buy',
-              mint: params.mint,
+              mint: cleanMint,
               amount: solAmount,
               denominatedInSol: true,
               slippagePct: Math.max(attemptSlippageBps / 100, 8),
@@ -4578,8 +4699,13 @@ export class SniperManager {
               timeoutMs: fallbackTimeout,
             });
             const versionedTx = VersionedTransaction.deserialize(ppRaw);
-            await signer.signVersionedTransaction(versionedTx);
-            return { ok: true, rawSigned: versionedTx.serialize(), quoteUsed: null };
+            const simCheck = await simulateBeforeSign(versionedTx);
+            if (!simCheck.ok) {
+              jupErr = simCheck.error || 'PumpPortal pre-buy simulation failed';
+            } else {
+              await signer.signVersionedTransaction(versionedTx);
+              return { ok: true, rawSigned: versionedTx.serialize(), quoteUsed: null };
+            }
           } catch {
             // Try direct Raydium swap API next
           }
@@ -4589,7 +4715,7 @@ export class SniperManager {
             const rayRaw = await (jupiter as any).buildRaydiumSwapTransaction({
               userPublicKey: owner,
               inputMint: WSOL_MINT,
-              outputMint: params.mint,
+              outputMint: cleanMint,
               amountRaw,
               slippageBps: Math.max(attemptSlippageBps, 800),
               wrapSol: true,
@@ -4597,10 +4723,15 @@ export class SniperManager {
               timeoutMs: fallbackTimeout,
             });
             const versionedTx = VersionedTransaction.deserialize(rayRaw);
-            await signer.signVersionedTransaction(versionedTx);
-            return { ok: true, rawSigned: versionedTx.serialize(), quoteUsed: null };
+            const simCheck = await simulateBeforeSign(versionedTx);
+            if (!simCheck.ok) {
+              jupErr = simCheck.error || 'Raydium pre-buy simulation failed';
+            } else {
+              await signer.signVersionedTransaction(versionedTx);
+              return { ok: true, rawSigned: versionedTx.serialize(), quoteUsed: null };
+            }
           } catch {
-            // Preserve clearer Jupiter primary error if Raydium does not route this pool
+            // Preserve clearer primary error if Raydium does not route this pool
           }
         }
       }
@@ -4621,7 +4752,7 @@ export class SniperManager {
           : await jupiter
               .getQuote({
                 inputMint: WSOL_MINT,
-                outputMint: params.mint,
+                outputMint: cleanMint,
                 amountRaw,
                 slippageBps: attemptSlipBps,
                 allowRelaxFallback: true,
@@ -4629,6 +4760,7 @@ export class SniperManager {
               })
               .catch(() => null);
 
+      const submitStartMs = Date.now();
       const built = await buildAndSignBuy(attemptQuote, attemptSlipBps);
       if (!built.ok || !built.rawSigned) {
         return { ok: false, error: built.error || 'Live buy failed' };
@@ -4645,8 +4777,11 @@ export class SniperManager {
           error: `Live buy submission failed: ${err instanceof Error ? err.message : String(err)}`,
         };
       }
+      signSubmitMs += Math.max(1, Date.now() - submitStartMs);
 
+      const confirmStartMs = Date.now();
       const conf = await this.txAdapter.pollConfirmation(sentSig, 20_000);
+      confirmMs += Math.max(1, Date.now() - confirmStartMs);
       if (conf.status === 'failed') {
         const errText = conf.err || 'Buy transaction failed on-chain';
         const canRetrySlippage =
@@ -4658,13 +4793,15 @@ export class SniperManager {
         return { ok: false, error: errText };
       }
       if (conf.status === 'timeout') {
+        const lateStartMs = Date.now();
         const late = await this.txAdapter.pollConfirmation(sentSig, 45_000);
+        confirmMs += Math.max(1, Date.now() - lateStartMs);
         if (late.status === 'failed') {
           return { ok: false, error: late.err || 'Buy transaction failed during confirmation' };
         }
         if (late.status === 'timeout') {
           const postCheck = await rpcPool
-            .getAgreedTokenBalanceUi(owner, params.mint)
+            .getAgreedTokenBalanceUi(owner, cleanMint)
             .catch(() => ({ agreed: false, balanceUi: null }));
           if (!postCheck.agreed || (postCheck.balanceUi ?? 0) <= 0) {
             return { ok: false, error: `Buy confirmation timed out (tx ${sentSig}); verify on Solscan.` };
@@ -4682,9 +4819,9 @@ export class SniperManager {
     // 5. Reconcile exact on-chain quantities & SOL spent (capped at 750ms when fast_live_buy_enabled is active)
     const reconcilePromise = Promise.all([
       rpcPool
-        .getAgreedTokenBalanceUi(owner, params.mint)
+        .getAgreedTokenBalanceUi(owner, cleanMint)
         .catch(() => ({ agreed: false, balanceUi: null as number | null, decimals: undefined as number | undefined, rawAmount: undefined as string | undefined })),
-      this.txAdapter.reconcileParsedSwapSolDelta(sig, owner, params.mint),
+      this.txAdapter.reconcileParsedSwapSolDelta(sig, owner, cleanMint),
     ]);
 
     let balCheck: { agreed: boolean; balanceUi: number | null; decimals?: number; rawAmount?: string } = {
@@ -4712,14 +4849,13 @@ export class SniperManager {
       ]);
       if (timerId !== undefined) clearTimeout(timerId);
       if (fastRaced.timedOut) {
-        // Return immediately using quoted fill and finish exact balance + rent reconciliation in background
         void reconcilePromise
           .then(([bgBal, bgDelta]) => {
             try {
               const { stateFile } = getSniperFilePaths('live', this.baseDir);
               if (fs.existsSync(stateFile)) {
                 const st = JSON.parse(fs.readFileSync(stateFile, 'utf-8'));
-                const p = st?.positions?.[params.mint];
+                const p = st?.positions?.[cleanMint];
                 if (p) {
                   const bgQty =
                     bgBal.agreed && (bgBal.balanceUi ?? 0) > 0
@@ -4771,8 +4907,6 @@ export class SniperManager {
       const detectedRentSol = (txDelta.createdAtaRentLamports ?? 0) / LAMPORTS_PER_SOL;
       const candidateSpent = Math.max(0.0001, totalOutSol - feeSol - detectedRentSol);
       if (quotedSolIn > 0 && candidateSpent > quotedSolIn) {
-        // ExactIn swaps cannot consume more than quote.inAmount on the token swap itself;
-        // any excess outflow is ancillary on-chain overhead (e.g., WSOL/PDA/accumulator rent, tips, protocol fees).
         realSolSpent = quotedSolIn;
         rentSol = detectedRentSol + (candidateSpent - quotedSolIn);
       } else {
@@ -4783,8 +4917,8 @@ export class SniperManager {
 
     const costUsd = realSolSpent * solPriceUsd;
     const entryPriceUsd = realQty > 0 ? costUsd / realQty : 0;
+    const totalLatencyMs = Math.max(1, Date.now() - buyStartMs);
 
-    // Pro Desk telemetry record for live buy
     try {
       const quotedBuyPriceUsd =
         quotedQty > 0 ? (quotedSolIn * solPriceUsd) / quotedQty : entryPriceUsd;
@@ -4796,19 +4930,26 @@ export class SniperManager {
         tsMs: Date.now(),
         mode: 'live',
         side: 'BUY',
-        mint: params.mint,
+        mint: cleanMint,
         symbol: params.symbol,
         dex: params.dex || 'jupiter',
         platform: 'python_sniper',
         quotedPriceUsd: quotedBuyPriceUsd,
         actualFillPriceUsd: entryPriceUsd,
         slippagePct: Number(buySlipPct.toFixed(3)),
-        latencyMs: Math.max(1, Date.now() - buyStartMs),
+        latencyMs: totalLatencyMs,
         jitoProtected: jitoDontFrontOn,
+        simulated: typeof this.txAdapter?.simulateTransaction === 'function',
+        stageTimings: {
+          quoteMs,
+          simMs: simMs > 0 ? simMs : undefined,
+          signSubmitMs: Math.max(0, signSubmitMs - simMs),
+          confirmMs,
+          totalMs: totalLatencyMs,
+        },
       });
     } catch {}
 
-    // Optimistically update wallet SOL balance immediately and refresh authoritative balance in background
     if (this.liveWalletBalanceSol !== null) {
       this.liveWalletBalanceSol = Math.max(0, this.liveWalletBalanceSol - realSolSpent - feeSol - rentSol);
       this.liveWalletUpdatedAt = Date.now();
@@ -4840,9 +4981,212 @@ export class SniperManager {
       walletBalanceSol: this.liveWalletBalanceSol,
     };
     } finally {
+      this.liveBuyInFlightMints.delete(cleanMint);
       this.liveSwapActiveCount = Math.max(0, this.liveSwapActiveCount - 1);
       this.lastLiveSwapAtMs = Date.now();
     }
+  }
+
+  public async executeDryRunBuy(params: {
+    mint: string;
+    symbol: string;
+    tradeSizeUsd: number;
+    slippagePct?: number;
+    solPriceUsd?: number | null;
+    decimals?: number | null;
+    dex?: string;
+    userPublicKey?: string;
+  }): Promise<{
+    ok: boolean;
+    error?: string;
+    simulated?: boolean;
+    entryPriceUsd?: number;
+    qty?: number;
+    quotedOutAmount?: string;
+    priceImpactPct?: number;
+    unitsConsumed?: number;
+    solPriceUsd?: number;
+    decimals?: number;
+    stageTimings?: StageLatencyBreakdown;
+  }> {
+    if (!this.orchestrator) {
+      return { ok: false, error: 'Dry run bridge not attached to server orchestrator.' };
+    }
+    const cleanMint = String(params.mint || '').trim();
+    if (!cleanMint) {
+      return { ok: false, error: 'Missing mint address.' };
+    }
+    const { signer, rpcPool, jupiter } = this.orchestrator;
+    const owner = params.userPublicKey || signer.getPublicKey() || null;
+
+    const startMs = Date.now();
+    let solPriceUsd =
+      params.solPriceUsd && Number.isFinite(params.solPriceUsd) && params.solPriceUsd > 0
+        ? params.solPriceUsd
+        : this.solPriceUsd;
+    if (!solPriceUsd || solPriceUsd <= 0) {
+      solPriceUsd = (await jupiter.getLiveSolPriceUsd()) ?? (await this.refreshSolPrice());
+    }
+    if (!solPriceUsd || solPriceUsd <= 0) {
+      return { ok: false, error: 'Unable to fetch live SOL/USD price for dry run sizing.' };
+    }
+
+    const tradeSizeUsd = Number(params.tradeSizeUsd || 0);
+    if (!Number.isFinite(tradeSizeUsd) || tradeSizeUsd <= 0) {
+      return { ok: false, error: 'Invalid trade size USD.' };
+    }
+    const solAmount = tradeSizeUsd / solPriceUsd;
+    const amountRaw = String(Math.max(10_000, Math.round(solAmount * LAMPORTS_PER_SOL)));
+    const savedSettings = this.readSettings();
+    const effectiveSlipPct = isPyOptionEnabled(savedSettings, 'slippage_pct', true)
+      ? (params.slippagePct ?? 3.0)
+      : 3.0;
+    const slippageBps = Math.min(2500, Math.max(50, Math.round(effectiveSlipPct * 100)));
+    const maxAllowedImpactPct = Math.max(effectiveSlipPct * 1.5, 15);
+
+    const quoteStartMs = Date.now();
+    const [mintInfo, quote] = await Promise.all([
+      typeof rpcPool.inspectTokenOnChain === 'function'
+        ? rpcPool.inspectTokenOnChain(cleanMint).catch(() => null)
+        : Promise.resolve(null),
+      jupiter
+        .getQuote({
+          inputMint: WSOL_MINT,
+          outputMint: cleanMint,
+          amountRaw,
+          slippageBps,
+          allowRelaxFallback: true,
+          bypassCache: true,
+        })
+        .catch(() => null),
+    ]);
+    const quoteMs = Math.max(1, Date.now() - quoteStartMs);
+
+    if (mintInfo?.mintAuthorityRevoked === false) {
+      return { ok: false, error: `Dry run blocked ${params.symbol}: active mint authority.` };
+    }
+    if (mintInfo?.freezeAuthorityRevoked === false) {
+      return { ok: false, error: `Dry run blocked ${params.symbol}: active freeze authority.` };
+    }
+    if (Array.isArray(mintInfo?.disallowedExtensions) && mintInfo.disallowedExtensions.length > 0) {
+      return {
+        ok: false,
+        error: `Dry run blocked ${params.symbol}: Token-2022 extension ${mintInfo.disallowedExtensions.join(', ')}.`,
+      };
+    }
+
+    if (!quote || Number(quote.outAmount) <= 0) {
+      const detail = typeof jupiter.getLastQuoteError === 'function' ? jupiter.getLastQuoteError() : null;
+      return { ok: false, error: `Dry run quote failed (${detail || 'no route available'})` };
+    }
+
+    const priceImpactPct =
+      quote.priceImpactPct !== undefined && Number.isFinite(Number(quote.priceImpactPct))
+        ? Number(quote.priceImpactPct)
+        : 0;
+    if (priceImpactPct > maxAllowedImpactPct) {
+      return {
+        ok: false,
+        error: `Dry run price impact too high (${priceImpactPct.toFixed(2)}% > ${maxAllowedImpactPct.toFixed(1)}%)`,
+      };
+    }
+
+    const decimals = mintInfo?.decimals ?? params.decimals ?? 6;
+    const qty = Number(quote.outAmount) / 10 ** decimals;
+    const entryPriceUsd = qty > 0 ? tradeSizeUsd / qty : 0;
+
+    let simulated = false;
+    let simMs = 0;
+    let unitsConsumed: number | undefined;
+    // Never sign or broadcast in DRY_RUN: only build an unsigned tx and run RPC simulation when a pubkey is available
+    if (owner) {
+      const execFees = this.resolveSwapExecutionFees(savedSettings, false);
+      try {
+        const swapTxResp = await jupiter.buildSwapTransaction({
+          quoteResponse: quote,
+          userPublicKey: owner,
+          priorityFeeLamports: execFees.priorityFeeLamports,
+          priorityLevel: execFees.priorityLevel,
+          maxPriorityFeeLamports: execFees.maxPriorityFeeLamports,
+          dynamicSlippage: true,
+        });
+        const txBytes = Buffer.from(swapTxResp.swapTransaction, 'base64');
+        const versionedTx = VersionedTransaction.deserialize(txBytes);
+        const simStart = Date.now();
+        const simFn =
+          typeof this.txAdapter?.simulateTransaction === 'function'
+            ? (raw: Uint8Array) => this.txAdapter!.simulateTransaction!(raw)
+            : typeof rpcPool.simulateVersionedTransaction === 'function'
+              ? (raw: Uint8Array) => rpcPool.simulateVersionedTransaction(raw)
+              : null;
+        if (simFn) {
+          const simRes = await simFn(versionedTx.serialize());
+          simMs = Math.max(1, Date.now() - simStart);
+          unitsConsumed = simRes.unitsConsumed;
+          if (!simRes.ok) {
+            const errText =
+              typeof simRes.error === 'string' && simRes.error
+                ? simRes.error
+                : typeof simRes.err === 'string'
+                  ? simRes.err
+                  : simRes.err
+                    ? JSON.stringify(simRes.err)
+                    : 'Dry run transaction simulation failed';
+            return {
+              ok: false,
+              simulated: false,
+              error: errText,
+            };
+          }
+          simulated = true;
+        }
+      } catch (err) {
+        return {
+          ok: false,
+          simulated: false,
+          error: `Dry run tx build/simulation failed: ${err instanceof Error ? err.message : String(err)}`,
+        };
+      }
+    }
+
+    const totalMs = Math.max(1, Date.now() - startMs);
+    const stageTimings: StageLatencyBreakdown = {
+      quoteMs,
+      ...(simMs > 0 ? { simMs } : {}),
+      totalMs,
+    };
+
+    try {
+      this.appendTelemetryRecord({
+        tsMs: Date.now(),
+        mode: 'dry_run',
+        side: 'BUY',
+        mint: cleanMint,
+        symbol: params.symbol,
+        dex: params.dex || 'jupiter',
+        platform: 'python_sniper',
+        quotedPriceUsd: entryPriceUsd,
+        actualFillPriceUsd: entryPriceUsd,
+        slippagePct: Number(priceImpactPct.toFixed(3)),
+        latencyMs: totalMs,
+        jitoProtected: false,
+        simulated,
+        stageTimings,
+      });
+    } catch {}
+
+    return {
+      ok: true,
+      simulated,
+      entryPriceUsd,
+      qty,
+      quotedOutAmount: String(quote.outAmount),
+      priceImpactPct,
+      unitsConsumed,
+      solPriceUsd,
+      decimals,
+      stageTimings,
+    };
   }
 
   public async executeLiveSell(params: {
@@ -5368,13 +5712,10 @@ export class SniperManager {
         }
       } else {
         const currentPrice = pos.current_price || pos.entry_price;
-        const slippage = isPyOptionEnabled(settings, 'slippage_pct', true)
-          ? Number(settings.slippage_pct ?? 2.0) / 100
-          : 0;
         const fee = isPyOptionEnabled(settings, 'fee_pct', true)
           ? Number(settings.fee_pct ?? 1.0) / 100
           : 0;
-        fill = currentPrice * (1 - slippage);
+        fill = currentPrice;
         proceeds = pos.qty * fill * (1 - fee);
         pnlUsd = proceeds - pos.cost;
         pnlPct = (pnlUsd / pos.cost) * 100;
@@ -5771,6 +6112,8 @@ export class SniperManager {
     slippagePct: number;
     latencyMs: number;
     jitoProtected: boolean;
+    simulated?: boolean;
+    stageTimings?: StageLatencyBreakdown;
   }) {
     try {
       const fp = path.join(this.baseDir, 'telemetry.json');
@@ -5798,21 +6141,31 @@ export class SniperManager {
 
     const csvStr = this.exportPnlCsv(mode);
     const lines = csvStr.replace(/\r/g, '').split('\n').filter((l) => l.trim().length > 0);
-    const map = new Map<
-      string,
-      {
-        dex: string;
-        platform: string;
-        slips: number[];
-        latencies: number[];
-        buyCount: number;
-        sellCount: number;
-        tradeWins: number;
-        tradeTotal: number;
-        netPnlUsd: number;
-      }
-    >();
-    const ensure = (dexRaw: string, platRaw: string) => {
+    type StageKey = Exclude<keyof StageLatencyBreakdown, 'count'>;
+    const stageKeys: StageKey[] = [
+      'detectToScreenMs',
+      'screenSafetyMs',
+      'clusterMs',
+      'quoteMs',
+      'simMs',
+      'signSubmitMs',
+      'confirmMs',
+      'totalMs',
+    ];
+    interface ScorecardBucket {
+      dex: string;
+      platform: string;
+      slips: number[];
+      latencies: number[];
+      stages: Record<StageKey, number[]>;
+      buyCount: number;
+      sellCount: number;
+      tradeWins: number;
+      tradeTotal: number;
+      netPnlUsd: number;
+    }
+    const map = new Map<string, ScorecardBucket>();
+    const ensure = (dexRaw: string, platRaw: string): ScorecardBucket => {
       const dex = (dexRaw || 'unknown').toLowerCase();
       const platform = (platRaw || 'python_sniper').toLowerCase();
       const key = `${dex}::${platform}`;
@@ -5823,6 +6176,16 @@ export class SniperManager {
           platform,
           slips: [],
           latencies: [],
+          stages: {
+            detectToScreenMs: [],
+            screenSafetyMs: [],
+            clusterMs: [],
+            quoteMs: [],
+            simMs: [],
+            signSubmitMs: [],
+            confirmMs: [],
+            totalMs: [],
+          },
           buyCount: 0,
           sellCount: 0,
           tradeWins: 0,
@@ -5840,6 +6203,14 @@ export class SniperManager {
       else b.sellCount += 1;
       if (Number.isFinite(Number(r.slippagePct))) b.slips.push(Number(r.slippagePct));
       if (Number.isFinite(Number(r.latencyMs)) && Number(r.latencyMs) > 0) b.latencies.push(Number(r.latencyMs));
+      if (r.stageTimings && typeof r.stageTimings === 'object') {
+        for (const sk of stageKeys) {
+          const val = Number(r.stageTimings[sk]);
+          if (Number.isFinite(val) && val > 0) {
+            b.stages[sk].push(val);
+          }
+        }
+      }
     }
 
     for (let i = 1; i < lines.length; i += 1) {
@@ -5860,6 +6231,13 @@ export class SniperManager {
         const maxSlip = b.slips.length > 0 ? Math.max(...b.slips.map((s) => Math.abs(s))) : 0;
         const avgLat =
           b.latencies.length > 0 ? b.latencies.reduce((s, v) => s + v, 0) / b.latencies.length : 0;
+        const stageBreakdown: StageLatencyBreakdown = {};
+        for (const sk of stageKeys) {
+          const arr = b.stages[sk];
+          if (arr.length > 0) {
+            stageBreakdown[sk] = Math.round(arr.reduce((s, v) => s + v, 0) / arr.length);
+          }
+        }
         return {
           dex: b.dex,
           platform: b.platform,
@@ -5871,9 +6249,79 @@ export class SniperManager {
           avgLatencyMs: Math.round(avgLat),
           winRatePct: b.tradeTotal > 0 ? Number(((b.tradeWins / b.tradeTotal) * 100).toFixed(1)) : 0,
           netPnlSol: Number(b.netPnlUsd.toFixed(4)),
+          ...(Object.keys(stageBreakdown).length > 0 ? { stageBreakdown } : {}),
         };
       })
       .sort((a, b) => b.tradeCount - a.tradeCount);
+  }
+
+  public getCandidateQueue(): {
+    ok: boolean;
+    entries: CandidateQueueEntry[];
+    counts: { total: number; pass: number; watch: number; reject: number };
+  } {
+    const fp = path.join(this.baseDir, 'candidate_queue.json');
+    let entries: CandidateQueueEntry[] = [];
+    if (fs.existsSync(fp)) {
+      try {
+        const parsed = JSON.parse(fs.readFileSync(fp, 'utf-8'));
+        if (Array.isArray(parsed)) entries = parsed;
+      } catch {}
+    }
+    const sorted = [...entries].sort((a, b) => (b.updatedAtMs || b.createdAtMs || 0) - (a.updatedAtMs || a.createdAtMs || 0));
+    return {
+      ok: true,
+      entries: sorted,
+      counts: {
+        total: sorted.length,
+        pass: sorted.filter((e) => e.state === 'PASS').length,
+        watch: sorted.filter((e) => e.state === 'WATCH').length,
+        reject: sorted.filter((e) => e.state === 'REJECT').length,
+      },
+    };
+  }
+
+  public getRejectionOutcomes(): {
+    ok: boolean;
+    outcomes: RejectionOutcomeRecord[];
+    stats: {
+      total: number;
+      evaluated: number;
+      ruggedCount: number;
+      dumpedCount: number;
+      flatCount: number;
+      pumpedCount: number;
+      catchRatePct: number;
+    };
+  } {
+    const fp = path.join(this.baseDir, 'outcomes.json');
+    let outcomes: RejectionOutcomeRecord[] = [];
+    if (fs.existsSync(fp)) {
+      try {
+        const parsed = JSON.parse(fs.readFileSync(fp, 'utf-8'));
+        if (Array.isArray(parsed)) outcomes = parsed;
+      } catch {}
+    }
+    const sorted = [...outcomes].sort((a, b) => (b.rejectedAtMs || 0) - (a.rejectedAtMs || 0));
+    const ruggedCount = sorted.filter((o) => o.outcome === 'RUGGED').length;
+    const dumpedCount = sorted.filter((o) => o.outcome === 'DUMPED').length;
+    const flatCount = sorted.filter((o) => o.outcome === 'FLAT').length;
+    const pumpedCount = sorted.filter((o) => o.outcome === 'PUMPED').length;
+    const evaluated = ruggedCount + dumpedCount + flatCount + pumpedCount;
+    const catchRatePct = evaluated > 0 ? Number((((ruggedCount + dumpedCount) / evaluated) * 100).toFixed(1)) : 0;
+    return {
+      ok: true,
+      outcomes: sorted,
+      stats: {
+        total: sorted.length,
+        evaluated,
+        ruggedCount,
+        dumpedCount,
+        flatCount,
+        pumpedCount,
+        catchRatePct,
+      },
+    };
   }
 
   public async auditRentAccounts() {

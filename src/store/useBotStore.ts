@@ -324,7 +324,8 @@ export const useBotStore = create<BotStoreState>((set, get) => ({
         };
       }>('/api/sniper/status');
       if (!data) return;
-      const mode = data.mode === 'live' ? 'live' : 'paper';
+      const rawMode = String(data.mode || '').trim().toLowerCase();
+      const mode: 'paper' | 'dry_run' | 'live' = rawMode === 'live' ? 'live' : rawMode === 'dry_run' ? 'dry_run' : 'paper';
       const walletSol = data.live_wallet?.balanceSol ?? data.state?.wallet_sol ?? null;
       const openCount = data.state?.positions ? Object.keys(data.state.positions).length : 0;
       set({

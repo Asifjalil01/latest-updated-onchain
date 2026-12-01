@@ -1,4 +1,4 @@
-import { Connection, LAMPORTS_PER_SOL, PublicKey } from '@solana/web3.js';
+import { Connection, LAMPORTS_PER_SOL, PublicKey, VersionedTransaction } from '@solana/web3.js';
 import { getMint, TOKEN_2022_PROGRAM_ID, TOKEN_PROGRAM_ID } from '@solana/spl-token';
 import type { HolderAccountInfo, RpcEndpointHealth } from '../types';
 
@@ -840,6 +840,75 @@ export class SolanaRpcPool {
       top10HoldersPct,
       singleMaxHolderPct,
       holders,
+    };
+  }
+
+  async simulateVersionedTransaction(
+    txBytes: Uint8Array,
+    timeoutMs = 3500
+  ): Promise<{
+    ok: boolean;
+    error?: string;
+    err?: unknown;
+    unitsConsumed?: number;
+    logs?: string[];
+  }> {
+    let tx: VersionedTransaction;
+    try {
+      tx = VersionedTransaction.deserialize(txBytes);
+    } catch (err) {
+      return {
+        ok: false,
+        error: `Invalid transaction bytes for simulation: ${err instanceof Error ? err.message : String(err)}`,
+      };
+    }
+
+    const ordered = this.getOrderedConnections();
+    let lastError = 'RPC transaction simulation unavailable';
+
+    for (const { conn } of ordered) {
+      try {
+        let timerId: ReturnType<typeof setTimeout> | undefined;
+        const sim = await Promise.race([
+          conn.simulateTransaction(tx, {
+            sigVerify: false,
+            replaceRecentBlockhash: true,
+            commitment: 'confirmed',
+          }),
+          new Promise<never>((_, reject) => {
+            timerId = setTimeout(() => reject(new Error('RPC simulation timeout')), timeoutMs);
+          }),
+        ]).finally(() => {
+          if (timerId !== undefined) clearTimeout(timerId);
+        });
+
+        const logs = Array.isArray(sim?.value?.logs) ? sim.value.logs : undefined;
+        const unitsConsumed =
+          typeof sim?.value?.unitsConsumed === 'number' ? sim.value.unitsConsumed : undefined;
+
+        if (sim?.value?.err) {
+          return {
+            ok: false,
+            error: `Pre-sign simulation failed: ${JSON.stringify(sim.value.err)}`,
+            err: sim.value.err,
+            unitsConsumed,
+            logs,
+          };
+        }
+
+        return {
+          ok: true,
+          unitsConsumed,
+          logs,
+        };
+      } catch (err) {
+        lastError = err instanceof Error ? err.message : String(err);
+      }
+    }
+
+    return {
+      ok: false,
+      error: lastError,
     };
   }
 }

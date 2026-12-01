@@ -560,6 +560,18 @@ export interface AnalyticsSummary {
   equityCurve: Array<{ timestamp: string; cumulativeNetSol: number; drawdownSol: number }>;
 }
 
+export interface StageLatencyBreakdown {
+  detectToScreenMs?: number;
+  screenSafetyMs?: number;
+  clusterMs?: number;
+  quoteMs?: number;
+  simMs?: number;
+  signSubmitMs?: number;
+  confirmMs?: number;
+  totalMs?: number;
+  count?: number;
+}
+
 export interface ExecutionTelemetryRecord {
   id?: number;
   tradeId: string;
@@ -574,6 +586,8 @@ export interface ExecutionTelemetryRecord {
   slippagePct: number;
   latencyMs: number;
   jitoProtected: boolean;
+  simulated?: boolean;
+  stageTimings?: StageLatencyBreakdown;
   createdAtMs: number;
 }
 
@@ -588,6 +602,43 @@ export interface DexScorecardRow {
   avgLatencyMs: number;
   winRatePct: number;
   netPnlSol: number;
+  stageBreakdown?: StageLatencyBreakdown;
+}
+
+export interface CandidateQueueEntry {
+  mint: string;
+  symbol: string;
+  state: 'PASS' | 'WATCH' | 'REJECT';
+  reasonCodes: string[];
+  primaryReason: string;
+  score?: number;
+  clusterScore?: number;
+  clusterConfidence?: 'low' | 'medium' | 'high' | string;
+  clusterReasons?: string[];
+  retryCount: number;
+  maxRetries?: number;
+  createdAtMs: number;
+  updatedAtMs: number;
+  expiresAtMs: number;
+  dex?: string;
+  source?: string;
+  priceUsd?: number;
+  liquidityUsd?: number;
+}
+
+export interface RejectionOutcomeRecord {
+  mint: string;
+  symbol: string;
+  reasonCode: string;
+  primaryReason: string;
+  rejectedAtMs: number;
+  priceAtRejectUsd: number;
+  liquidityAtRejectUsd: number;
+  outcome: 'PENDING' | 'RUGGED' | 'DUMPED' | 'FLAT' | 'PUMPED';
+  latestPriceUsd?: number | null;
+  latestLiquidityUsd?: number | null;
+  changePct?: number | null;
+  evaluatedAtMs?: number | null;
 }
 
 export interface RentAuditAccount {

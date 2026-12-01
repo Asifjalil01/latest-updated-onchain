@@ -46,8 +46,10 @@ import {
 } from '../../utils/sniperFormat';
 import type {
   BacktestResult,
+  CandidateQueueEntry,
   DexScorecardRow,
   OrphanSweepResult,
+  RejectionOutcomeRecord,
   RentAuditReport,
 } from '../../types';
 
@@ -553,7 +555,7 @@ const SNIPER_PROTECTION_MODULES: SniperProtectionModuleOption[] = [
     key: 'anti_rug_tight_score_enabled',
     group: 'safety',
     label: 'Tight Anti-Rug Score & Whale Cap (<= 45 / <= 30%)',
-    defaultValue: false,
+    defaultValue: true,
     description:
       'Enforces stricter limits: rejects RugCheck >= 45, Top-10 non-pool > 30%, and single private holder > 12%.',
     linkedTo: 'Max RugCheck score · Top-10 holders',
@@ -571,9 +573,9 @@ const SNIPER_PROTECTION_MODULES: SniperProtectionModuleOption[] = [
     key: 'anti_rug_sell_sim_enabled',
     group: 'safety',
     label: 'Always Simulate Exit Swap (10% Impact Cap)',
-    defaultValue: false,
+    defaultValue: true,
     description:
-      'Runs live Jupiter token->SOL sell simulation before every buy and rejects if impact exceeds 10%.',
+      'Runs live Jupiter token->SOL sell simulation before every buy and rejects if impact exceeds 10% (transient 429s enter WATCH hold).',
     linkedTo: 'Jupiter Quota Guard · Slippage %',
   },
   {
@@ -588,8 +590,8 @@ const SNIPER_PROTECTION_MODULES: SniperProtectionModuleOption[] = [
   {
     key: 'require_lp_locked',
     group: 'safety',
-    label: 'Require Burned/Locked LP >= 80% (AMM Pools)',
-    defaultValue: false,
+    label: 'Require Burned/Locked LP >= 80% (AMM & Meteora)',
+    defaultValue: true,
     description:
       'Rejects standard AMM and Meteora pools unless >= 80% LP is burned or locked.',
     linkedTo: 'Hard RugCheck · Stage 3 AMM',
@@ -598,10 +600,19 @@ const SNIPER_PROTECTION_MODULES: SniperProtectionModuleOption[] = [
     key: 'auto_rug_exit',
     group: 'safety',
     label: 'Auto Emergency Sell on LP Drain (AMM Pools)',
-    defaultValue: false,
+    defaultValue: true,
     description:
       'Forces urgent market sell after 2 consecutive confirmed >= 50% liquidity drops on AMM pools.',
     linkedTo: 'Stop loss % · Slippage %',
+  },
+  {
+    key: 'use_dex_profiles',
+    group: 'safety',
+    label: 'Include DexScreener Token Profiles Feed (Higher Rug Risk)',
+    defaultValue: false,
+    description:
+      'Scans unvetted DexScreener paid token profiles. Disabled by default to block paid-promo rugpulls.',
+    linkedTo: 'New Launches feed',
   },
 ];
 
@@ -631,7 +642,7 @@ export function PythonSniperView({ section = 'dashboard' }: { section?: UnifiedB
   const { apiFetch, apiToken, pushToast, setActiveTab: setAppViewTab, refreshSniperStatus } =
     useBotStore();
 
-  const [mode, setMode] = useState<'paper' | 'live'>('paper');
+  const [mode, setMode] = useState<'paper' | 'dry_run' | 'live'>('paper');
   const [running, setRunning] = useState(false);
   const [liveWallet, setLiveWallet] = useState<SniperLiveWallet>({
     unlocked: false,
@@ -779,6 +790,21 @@ export function PythonSniperView({ section = 'dashboard' }: { section?: UnifiedB
   const [pyBacktestLoading, setPyBacktestLoading] = useState(false);
   const [openPositionsSmartOnly, setOpenPositionsSmartOnly] = useState(false);
 
+  // Candidate Queue & Post-Rejection Outcomes
+  const [candidateQueue, setCandidateQueue] = useState<CandidateQueueEntry[]>([]);
+  const [queueCounts, setQueueCounts] = useState({ total: 0, pass: 0, watch: 0, reject: 0 });
+  const [queueFilter, setQueueFilter] = useState<'ALL' | 'PASS' | 'WATCH' | 'REJECT'>('ALL');
+  const [rejectionOutcomes, setRejectionOutcomes] = useState<RejectionOutcomeRecord[]>([]);
+  const [outcomeStats, setOutcomeStats] = useState({
+    total: 0,
+    evaluated: 0,
+    ruggedCount: 0,
+    dumpedCount: 0,
+    flatCount: 0,
+    pumpedCount: 0,
+    catchRatePct: 0,
+  });
+
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [confirmSellMint, setConfirmSellMint] = useState<string | null>(null);
   const [confirmDeleteMint, setConfirmDeleteMint] = useState<string | null>(null);
@@ -883,10 +909,47 @@ export function PythonSniperView({ section = 'dashboard' }: { section?: UnifiedB
     return () => clearInterval(t);
   }, [section, signalFeedTab]);
 
+  const fetchCandidateIntelligence = async () => {
+    try {
+      const [qRes, oRes] = await Promise.all([
+        apiFetch<{ ok?: boolean; entries?: CandidateQueueEntry[]; counts?: { total: number; pass: number; watch: number; reject: number } }>('/api/sniper/candidate-queue'),
+        apiFetch<{
+          ok?: boolean;
+          outcomes?: RejectionOutcomeRecord[];
+          stats?: {
+            total: number;
+            evaluated: number;
+            ruggedCount: number;
+            dumpedCount: number;
+            flatCount: number;
+            pumpedCount: number;
+            catchRatePct: number;
+          };
+        }>('/api/sniper/outcomes'),
+      ]);
+      if (qRes?.ok && Array.isArray(qRes.entries)) {
+        setCandidateQueue(qRes.entries);
+        if (qRes.counts) setQueueCounts(qRes.counts);
+      }
+      if (oRes?.ok && Array.isArray(oRes.outcomes)) {
+        setRejectionOutcomes(oRes.outcomes);
+        if (oRes.stats) setOutcomeStats(oRes.stats);
+      }
+    } catch {
+      // ignore transient error
+    }
+  };
+
   useEffect(() => {
     if (section === 'tools') {
       void loadPyRentAudit();
       void loadPyScorecard();
+    } else if (section === 'signals') {
+      void fetchCandidateIntelligence();
+      const t = setInterval(() => {
+        void fetchCandidateIntelligence();
+      }, 4000);
+      return () => clearInterval(t);
     }
   }, [section]);
 
@@ -894,7 +957,7 @@ export function PythonSniperView({ section = 'dashboard' }: { section?: UnifiedB
     try {
       const data = await apiFetch<any>('/api/sniper/status');
       if (data) {
-        setMode(data.mode === 'live' ? 'live' : 'paper');
+        setMode(data.mode === 'live' ? 'live' : data.mode === 'dry_run' ? 'dry_run' : 'paper');
         setRunning(Boolean(data.running));
         setStartedAtMs(
           Boolean(data.running) && typeof data.started_at_ms === 'number'
@@ -1483,6 +1546,7 @@ export function PythonSniperView({ section = 'dashboard' }: { section?: UnifiedB
   const cooldownRemainingSec = Number(cooldownSec || state.cooldown_remaining_sec || 0);
 
   const isLiveMode = mode === 'live';
+  const isDryRunMode = mode === 'dry_run';
   const effectiveWalletSol = isLiveMode ? liveWallet.balanceSol ?? state.wallet_sol ?? null : null;
   const effectiveCashUsd = isLiveMode
     ? effectiveWalletSol !== null && solPriceUsd
@@ -1564,7 +1628,7 @@ export function PythonSniperView({ section = 'dashboard' }: { section?: UnifiedB
     },
     history: {
       title: 'Trade History & Ledger',
-      subtitle: `Full ${isLiveMode ? 'Live Wallet' : 'Paper Simulation'} trade ledger with entry/exit USD & SOL pricing and CSV export.`,
+      subtitle: `Full ${isLiveMode ? 'Live Wallet' : isDryRunMode ? 'Dry Run (Live Quotes + TX Simulation)' : 'Paper Simulation'} trade ledger with entry/exit USD & SOL pricing and CSV export.`,
     },
     settings: {
       title: 'Unified Bot Settings & Shield',
@@ -1781,7 +1845,7 @@ export function PythonSniperView({ section = 'dashboard' }: { section?: UnifiedB
               {sectionHeaderMeta[section].title}
             </h1>
             <span className="font-mono text-xs font-semibold tabular-nums text-slate-500 dark:text-slate-400">
-              · {isLiveMode ? 'LIVE' : 'PAPER'} ·{' '}
+              · {isLiveMode ? 'LIVE' : isDryRunMode ? 'DRY RUN' : 'PAPER'} ·{' '}
               <span className={runtimeTextColor}>
                 {running && (
                   <span
@@ -1861,6 +1925,19 @@ export function PythonSniperView({ section = 'dashboard' }: { section?: UnifiedB
         </div>
       )}
 
+      {/* Dry Run Mode Banner */}
+      {isDryRunMode && (
+        <div className="rounded-xl border border-amber-500/40 bg-amber-500/5 px-4 py-3 flex flex-wrap items-center justify-between gap-2 text-xs text-amber-800 dark:text-amber-300">
+          <div className="flex items-center gap-2.5">
+            <ShieldCheck className="w-4 h-4 text-amber-500 shrink-0" />
+            <span>
+              <strong>Dry Run Mode Active:</strong> Executes the complete live pre-buy safety shield, live Jupiter swap quote, unsigned transaction build, and RPC simulation without signing or spending real SOL.
+            </span>
+          </div>
+          <span className="font-mono text-[11px] font-semibold">Isolated dry_run_state.json</span>
+        </div>
+      )}
+
       {/* ==================== SECTION: DASHBOARD ==================== */}
       {section === 'dashboard' && (
         <div className="space-y-6">
@@ -1868,7 +1945,7 @@ export function PythonSniperView({ section = 'dashboard' }: { section?: UnifiedB
           <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
             <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0D131F] p-4">
               <span className="text-xs text-slate-500 font-medium block">
-                {isLiveMode ? 'Wallet balance' : 'Cash (Paper)'}
+                {isLiveMode ? 'Wallet balance' : isDryRunMode ? 'Cash (Dry Run)' : 'Cash (Paper)'}
               </span>
               <div className="mt-1 flex flex-wrap items-baseline gap-x-2">
                 <span className="font-mono text-lg font-bold tabular-nums text-slate-900 dark:text-slate-100">
@@ -3068,6 +3145,191 @@ export function PythonSniperView({ section = 'dashboard' }: { section?: UnifiedB
               )}
             </div>
           )}
+          {/* Candidate Verdict Queue & Post-Rejection Outcomes */}
+          <div className="grid grid-cols-1 xl:grid-cols-2 gap-6">
+            {/* Formal Candidate Verdict Queue */}
+            <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0D131F] p-5 space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-slate-100 dark:border-slate-800">
+                <div>
+                  <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100">
+                    Candidate Verdict Queue ({queueCounts.total})
+                  </h3>
+                  <p className="text-[11px] text-slate-500">
+                    PASS ({queueCounts.pass}) · WATCH hold ({queueCounts.watch}) · REJECT ({queueCounts.reject})
+                  </p>
+                </div>
+                <div className="flex items-center gap-1 text-[11px] font-mono">
+                  {(['ALL', 'PASS', 'WATCH', 'REJECT'] as const).map((st) => (
+                    <button
+                      key={st}
+                      type="button"
+                      onClick={() => setQueueFilter(st)}
+                      className={`px-2.5 py-1 rounded-lg border font-semibold transition-colors ${
+                        queueFilter === st
+                          ? 'bg-teal-600 text-white border-teal-600'
+                          : 'bg-slate-50 dark:bg-slate-900 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700'
+                      }`}
+                    >
+                      {st}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {candidateQueue.length === 0 ? (
+                <div className="py-10 text-center text-xs text-slate-500 border border-dashed border-slate-200 dark:border-slate-800 rounded-xl">
+                  No candidate screening verdicts recorded yet. Start the bot to inspect PASS / WATCH / REJECT queues.
+                </div>
+              ) : (
+                <div className="overflow-x-auto max-h-[320px] overflow-y-auto border border-slate-200 dark:border-slate-800 rounded-xl">
+                  <table className="w-full text-left border-collapse text-xs font-mono">
+                    <thead className="sticky top-0 bg-slate-50 dark:bg-slate-900 text-slate-500 text-[10px]">
+                      <tr className="border-b border-slate-200 dark:border-slate-800">
+                        <th className="py-2 px-2.5">Coin</th>
+                        <th className="py-2 px-2.5">Verdict</th>
+                        <th className="py-2 px-2.5 text-right">Cluster Risk</th>
+                        <th className="py-2 px-2.5">Reason</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100 dark:divide-slate-800/70">
+                      {candidateQueue
+                        .filter((c) => queueFilter === 'ALL' || c.state === queueFilter)
+                        .slice(0, 40)
+                        .map((c) => (
+                          <tr key={`${c.mint}-${c.updatedAtMs}`} className="hover:bg-slate-50 dark:hover:bg-slate-900/40">
+                            <td className="py-2 px-2.5">
+                              <span className="font-bold text-slate-900 dark:text-slate-100 block">${c.symbol}</span>
+                              <span className="text-[10px] text-slate-400">
+                                {c.mint.slice(0, 5)}..{c.mint.slice(-4)} · {c.dex || 'sol'}
+                              </span>
+                            </td>
+                            <td className="py-2 px-2.5">
+                              <span
+                                className={`text-[10px] font-bold uppercase ${
+                                  c.state === 'PASS'
+                                    ? 'text-emerald-500'
+                                    : c.state === 'WATCH'
+                                      ? 'text-amber-500'
+                                      : 'text-rose-500'
+                                }`}
+                              >
+                                {c.state}
+                              </span>
+                              {c.state === 'WATCH' && (
+                                <span className="block text-[10px] text-slate-400">
+                                  retry {c.retryCount}/{c.maxRetries ?? 3}
+                                </span>
+                              )}
+                            </td>
+                            <td className="py-2 px-2.5 text-right tabular-nums">
+                              <span
+                                className={`font-bold ${
+                                  (c.clusterScore ?? 0) >= 70
+                                    ? 'text-rose-500'
+                                    : (c.clusterScore ?? 0) >= 30
+                                      ? 'text-amber-500'
+                                      : 'text-emerald-500'
+                                }`}
+                              >
+                                {c.clusterScore ?? 0}/100
+                              </span>
+                              <span className="block text-[10px] text-slate-400 uppercase">{c.clusterConfidence || 'low'}</span>
+                            </td>
+                            <td className="py-2 px-2.5 font-sans text-[11px] text-slate-600 dark:text-slate-300 max-w-[260px] truncate" title={c.primaryReason}>
+                              {c.primaryReason || '—'}
+                            </td>
+                          </tr>
+                        ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+
+            {/* Post-Rejection Outcome Validation */}
+            <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0D131F] p-5 space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-slate-100 dark:border-slate-800">
+                <div>
+                  <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100">
+                    Post-Rejection Outcome Tracker ({outcomeStats.total})
+                  </h3>
+                  <p className="text-[11px] text-slate-500 font-mono tabular-nums">
+                    Prevented Rug/Dump Rate:{' '}
+                    <strong className="text-emerald-500">{outcomeStats.catchRatePct}%</strong> · Rugged{' '}
+                    <strong className="text-rose-500">{outcomeStats.ruggedCount}</strong> · Dumped{' '}
+                    <strong className="text-amber-500">{outcomeStats.dumpedCount}</strong> · Missed Pumps{' '}
+                    <strong className="text-cyan-500">{outcomeStats.pumpedCount}</strong>
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => void fetchCandidateIntelligence()}
+                  className="px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-[11px] font-semibold"
+                >
+                  Refresh
+                </button>
+              </div>
+
+              {rejectionOutcomes.length === 0 ? (
+                <div className="py-10 text-center text-xs text-slate-500 border border-dashed border-slate-200 dark:border-slate-800 rounded-xl">
+                  Rejected tokens are re-checked after 3+ minutes to prove whether the Anti-Rug Shield blocked real rugs or missed runners.
+                </div>
+              ) : (
+                <div className="overflow-x-auto max-h-[320px] overflow-y-auto border border-slate-200 dark:border-slate-800 rounded-xl">
+                  <table className="w-full text-left border-collapse text-xs font-mono">
+                    <thead className="sticky top-0 bg-slate-50 dark:bg-slate-900 text-slate-500 text-[10px]">
+                      <tr className="border-b border-slate-200 dark:border-slate-800">
+                        <th className="py-2 px-2.5">Coin</th>
+                        <th className="py-2 px-2.5">Blocked For</th>
+                        <th className="py-2 px-2.5 text-right">Post-Reject Chg</th>
+                        <th className="py-2 px-2.5 text-right">Outcome</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100 dark:divide-slate-800/70">
+                      {rejectionOutcomes.slice(0, 40).map((o) => (
+                        <tr key={`${o.mint}-${o.rejectedAtMs}`} className="hover:bg-slate-50 dark:hover:bg-slate-900/40">
+                          <td className="py-2 px-2.5">
+                            <span className="font-bold text-slate-900 dark:text-slate-100 block">${o.symbol}</span>
+                            <span className="text-[10px] text-slate-400">{o.mint.slice(0, 5)}..{o.mint.slice(-4)}</span>
+                          </td>
+                          <td className="py-2 px-2.5 font-sans text-[11px] text-slate-600 dark:text-slate-300 max-w-[200px] truncate" title={o.primaryReason}>
+                            {o.primaryReason || o.reasonCode}
+                          </td>
+                          <td className="py-2 px-2.5 text-right tabular-nums">
+                            {typeof o.changePct === 'number' ? (
+                              <span className={o.changePct >= 0 ? 'text-emerald-500' : 'text-rose-500'}>
+                                {o.changePct >= 0 ? '+' : ''}
+                                {o.changePct.toFixed(1)}%
+                              </span>
+                            ) : (
+                              <span className="text-slate-400">Pending</span>
+                            )}
+                          </td>
+                          <td className="py-2 px-2.5 text-right font-bold text-[10px]">
+                            <span
+                              className={
+                                o.outcome === 'RUGGED'
+                                  ? 'text-rose-500'
+                                  : o.outcome === 'DUMPED'
+                                    ? 'text-amber-500'
+                                    : o.outcome === 'PUMPED'
+                                      ? 'text-cyan-500'
+                                      : o.outcome === 'FLAT'
+                                        ? 'text-slate-500'
+                                        : 'text-slate-400'
+                              }
+                            >
+                              {o.outcome}
+                            </span>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+          </div>
         </div>
       )}
 
@@ -3079,7 +3341,9 @@ export function PythonSniperView({ section = 'dashboard' }: { section?: UnifiedB
               <h2 className="font-bold text-slate-900 dark:text-slate-100 uppercase tracking-wider">
                 {isLiveMode
                   ? `Live Trade Ledger (${trades.length})`
-                  : `Paper Trade Ledger (${trades.length})`}
+                  : isDryRunMode
+                    ? `Dry Run Trade Ledger (${trades.length})`
+                    : `Paper Trade Ledger (${trades.length})`}
               </h2>
               <span className="text-slate-500 font-mono tabular-nums">
                 Win Rate: <strong className="text-slate-900 dark:text-slate-100">{winRateText}</strong>
@@ -3327,7 +3591,7 @@ export function PythonSniperView({ section = 'dashboard' }: { section?: UnifiedB
                   }`}
                 >
                   <RotateCcw className="w-3.5 h-3.5" />
-                  <span>{confirmReset ? 'Confirm Reset Account?' : 'Reset Paper Account'}</span>
+                  <span>{confirmReset ? 'Confirm Reset Account?' : `Reset ${isDryRunMode ? 'Dry Run' : 'Paper'} Account`}</span>
                 </button>
               )}
             </div>
@@ -3981,28 +4245,49 @@ export function PythonSniperView({ section = 'dashboard' }: { section?: UnifiedB
                         <th className="pb-2 font-medium">Trades</th>
                         <th className="pb-2 font-medium">Avg Slippage</th>
                         <th className="pb-2 font-medium">Max Slippage</th>
-                        <th className="pb-2 font-medium">Avg Latency</th>
+                        <th className="pb-2 font-medium">Avg Latency &amp; Stage Breakdown</th>
                         <th className="pb-2 font-medium">Win Rate</th>
                         <th className="pb-2 font-medium">Net P&amp;L</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100 dark:divide-slate-800/60">
-                      {pyScorecardRows.map((row) => (
-                        <tr key={`${row.dex}-${row.platform}`}>
-                          <td className="py-2.5 font-bold text-slate-900 dark:text-slate-100 uppercase">
-                            {row.dex} <span className="text-[10px] text-slate-400">({row.platform})</span>
-                          </td>
-                          <td className="py-2.5 tabular-nums">{row.tradeCount}</td>
-                          <td className="py-2.5 tabular-nums text-amber-500">{row.avgSlippagePct.toFixed(2)}%</td>
-                          <td className="py-2.5 tabular-nums text-rose-500">{row.maxSlippagePct.toFixed(2)}%</td>
-                          <td className="py-2.5 tabular-nums">{row.avgLatencyMs.toFixed(0)}ms</td>
-                          <td className="py-2.5 tabular-nums font-semibold text-teal-500">{row.winRatePct.toFixed(1)}%</td>
-                          <td className={`py-2.5 tabular-nums font-bold ${row.netPnlSol >= 0 ? 'text-emerald-500' : 'text-rose-500'}`}>
-                            {row.netPnlSol >= 0 ? '+' : ''}
-                            {row.netPnlSol.toFixed(3)} SOL
-                          </td>
-                        </tr>
-                      ))}
+                      {pyScorecardRows.map((row) => {
+                        const sb = row.stageBreakdown;
+                        const stageSummary = sb
+                          ? [
+                              sb.detectToScreenMs ? `Detect ${sb.detectToScreenMs}ms` : null,
+                              sb.screenSafetyMs ? `Safety ${sb.screenSafetyMs}ms` : null,
+                              sb.clusterMs ? `Cluster ${sb.clusterMs}ms` : null,
+                              sb.quoteMs ? `Quote ${sb.quoteMs}ms` : null,
+                              sb.simMs ? `Sim ${sb.simMs}ms` : null,
+                              sb.signSubmitMs ? `Send ${sb.signSubmitMs}ms` : null,
+                              sb.confirmMs ? `Confirm ${sb.confirmMs}ms` : null,
+                            ]
+                              .filter(Boolean)
+                              .join(' · ')
+                          : null;
+                        return (
+                          <tr key={`${row.dex}-${row.platform}`}>
+                            <td className="py-2.5 font-bold text-slate-900 dark:text-slate-100 uppercase">
+                              {row.dex} <span className="text-[10px] text-slate-400">({row.platform})</span>
+                            </td>
+                            <td className="py-2.5 tabular-nums">{row.tradeCount}</td>
+                            <td className="py-2.5 tabular-nums text-amber-500">{row.avgSlippagePct.toFixed(2)}%</td>
+                            <td className="py-2.5 tabular-nums text-rose-500">{row.maxSlippagePct.toFixed(2)}%</td>
+                            <td className="py-2.5 tabular-nums">
+                              <span className="font-semibold">{row.avgLatencyMs.toFixed(0)}ms</span>
+                              {stageSummary && (
+                                <span className="block text-[10px] text-slate-400 font-sans mt-0.5">{stageSummary}</span>
+                              )}
+                            </td>
+                            <td className="py-2.5 tabular-nums font-semibold text-teal-500">{row.winRatePct.toFixed(1)}%</td>
+                            <td className={`py-2.5 tabular-nums font-bold ${row.netPnlSol >= 0 ? 'text-emerald-500' : 'text-rose-500'}`}>
+                              {row.netPnlSol >= 0 ? '+' : ''}
+                              {row.netPnlSol.toFixed(3)} SOL
+                            </td>
+                          </tr>
+                        );
+                      })}
                       {pyScorecardRows.length === 0 && (
                         <tr>
                           <td colSpan={7} className="py-6 text-center text-slate-400 italic">

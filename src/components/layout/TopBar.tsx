@@ -12,9 +12,11 @@ import {
 import { useBotStore } from '../../store/useBotStore';
 import { HoverTip, formatSol, formatUsd } from '../ui/Primitives';
 
-const MODE_DESCRIPTIONS: Record<'paper' | 'live', string> = {
+const MODE_DESCRIPTIONS: Record<'paper' | 'dry_run' | 'live', string> = {
   paper:
     'Simulated trading using live Solana market prices, slippage simulation, and rug screens. No real funds are spent.',
+  dry_run:
+    'Dry-run execution mode: exercises full safety checks, quotes, wallet clustering, and transaction simulation without broadcast or fund spends.',
   live:
     'Real mainnet-beta execution using your encrypted server signer. Real SOL and fees are spent autonomously.',
 };
@@ -36,7 +38,7 @@ export function TopBar({ onOpenMobileNav }: { onOpenMobileNav: () => void }) {
   } = useBotStore();
 
   const [busyAction, setBusyAction] = useState(false);
-  const mode: 'paper' | 'live' = sniperStatus?.mode ?? (status?.mode === 'live' ? 'live' : 'paper');
+  const mode: 'paper' | 'dry_run' | 'live' = sniperStatus?.mode ?? (status?.mode === 'live' ? 'live' : 'paper');
   const isRunning = Boolean(sniperStatus?.running);
   const effectiveSolPrice = sniperStatus?.solPriceUsd ?? status?.solPriceUsd ?? null;
   const paperSol =
@@ -49,7 +51,7 @@ export function TopBar({ onOpenMobileNav }: { onOpenMobileNav: () => void }) {
       ? sniperStatus.maskedWallet
       : walletDiagnostics?.maskedAddress ?? 'No signer';
 
-  const handleModeSwitch = async (nextMode: 'paper' | 'live') => {
+  const handleModeSwitch = async (nextMode: 'paper' | 'dry_run' | 'live') => {
     if (nextMode === mode) return;
     try {
       setBusyAction(true);
@@ -123,7 +125,7 @@ export function TopBar({ onOpenMobileNav }: { onOpenMobileNav: () => void }) {
           aria-label="Execution Mode"
           className="flex items-center p-0.5 sm:p-1 rounded-xl bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shrink-0"
         >
-          {(['paper', 'live'] as const).map((m) => {
+          {(['paper', 'dry_run', 'live'] as const).map((m) => {
             const active = mode === m;
             return (
               <HoverTip key={m} text={MODE_DESCRIPTIONS[m]}>
@@ -135,7 +137,9 @@ export function TopBar({ onOpenMobileNav }: { onOpenMobileNav: () => void }) {
                     active
                       ? m === 'live'
                         ? 'bg-rose-600 text-white'
-                        : 'bg-teal-600 text-white'
+                        : m === 'dry_run'
+                          ? 'bg-amber-600 text-white'
+                          : 'bg-teal-600 text-white'
                       : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
                   }`}
                 >
@@ -145,7 +149,7 @@ export function TopBar({ onOpenMobileNav }: { onOpenMobileNav: () => void }) {
                       aria-hidden="true"
                     />
                   )}
-                  <span>{m}</span>
+                  <span>{m === 'dry_run' ? 'Dry Run' : m}</span>
                 </button>
               </HoverTip>
             );
@@ -169,7 +173,9 @@ export function TopBar({ onOpenMobileNav }: { onOpenMobileNav: () => void }) {
             text={
               mode === 'live'
                 ? 'Active mainnet wallet address and verified SOL balance available for live trading.'
-                : 'Simulated Paper cash bankroll currently available for new trades.'
+                : mode === 'dry_run'
+                  ? 'Isolated Dry Run cash bankroll using live Jupiter quotes & pre-sign RPC transaction simulation (no real SOL spent).'
+                  : 'Simulated Paper cash bankroll currently available for new trades.'
             }
           >
             <span className="font-mono tabular-nums whitespace-nowrap cursor-help">
@@ -183,7 +189,7 @@ export function TopBar({ onOpenMobileNav }: { onOpenMobileNav: () => void }) {
                 </>
               ) : (
                 <>
-                  Paper Bal:{' '}
+                  {mode === 'dry_run' ? 'Dry Run Bal:' : 'Paper Bal:'}{' '}
                   <strong className="text-slate-900 dark:text-slate-100">
                     {sniperStatus ? formatUsd(sniperStatus.cashUsd) : '—'}
                     {paperSol !== null ? ` (${formatSol(paperSol, 3)})` : ''}

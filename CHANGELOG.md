@@ -2,6 +2,38 @@
 
 All notable changes to **Solana Spot Bot** are documented in this file.
 
+## v1.46.2 — Strict Anti-Rug Shield, Buyer Cluster Analysis, Pre-Sign Simulation, Candidate Queue & Dry Run Mode
+
+**Risk Warning: Trading can lose all of your money.**
+
+### Fixed & Added
+- **Closed Anti-Rug Bypasses & Tightened Defaults (`sniper/bot.py`, `sniper/settings.json`, `server/sniperManager.ts`)**:
+  - Removed the `meteora` LP lock exemption in `hard_rug_check()`, gated missing RugCheck `top10_pct` data when `strict_rugcheck` is on, flagged high-risk RugCheck warnings (`mint`/`freeze`/`copycat`/`lp unlocked`) even below score thresholds, held unindexed transient Jupiter/RPC issues as `WATCH` instead of passing blindly, tightened `whale_older_ok`, and enabled `auto_rug_exit`, `require_lp_locked`, `anti_rug_tight_score_enabled`, and `anti_rug_sell_sim_enabled` by default while disabling promo-spam `use_dex_profiles`.
+- **Pre-Sign RPC Transaction Simulation & Duplicate Buy Guard (`server/providers/rpcPool.ts`, `server/engine/liveEngine.ts`, `server/sniperManager.ts`)**:
+  - Added fail-closed `simulateVersionedTransaction()` pre-sign checks and `liveBuyInFlightMints` deduplication so unsafe or concurrent duplicate live BUYs are blocked before signing/broadcasting.
+- **Lightweight Early-Buyer Cluster Analysis (`server/providers/pumpportal.ts`, `sniper/bot.py`)**:
+  - Added 3s launch burst and identical-size 10s buyer cluster detection combined with RPC funder correlation so coordinated launches are rejected even before RugCheck finishes indexing.
+- **Formal `PASS / WATCH / REJECT` Candidate Queue & Outcome Tracker (`sniper/bot.py`, `server/sniperManager.ts`, `server/routes/api.ts`, `src/components/views/PythonSniperView.tsx`)**:
+  - Added `/sniper/candidate_queue.json`, `/sniper/outcomes.json`, `GET /api/sniper/candidate-queue`, `GET /api/sniper/outcomes`, automatic `WATCH` expiry after 3 retries, periodic post-rejection classification (`RUGGED / DUMPED / FLAT / PUMPED`), and Signals Hub tracking tables.
+- **Complete `DRY_RUN` Mode & Stage-by-Stage Latency Telemetry**:
+  - Added isolated `dry_run` mode (`POST /api/sniper/dry-run-buy`, isolated `dry_run_state.json`/CSVs, TopBar/Sidebar/UI parity) executing live Jupiter quotes + pre-sign RPC simulation with zero wallet signing/broadcast, plus per-stage latency breakdowns in Wallets & Tools.
+
+---
+
+## v1.46.1 — Fee-Aware Trailing Floor, Realistic Paper Exit Fill & SOL Regime Cooldown
+
+**Risk Warning: Trading can lose all of your money.**
+
+### Fixed
+- **Prevented Trailing Stop Closing in a Loss (`sniper/bot.py`)**:
+  - Updated `evaluate_exit_signal()` and `check_exits()` to calculate exact round-trip break-even gain (`min_profit_gain_pct` accounting for entry/exit fees + slippage + `0.25%` cushion) so `trailing_stop` and `trailing_floor_pct` never execute an exit at a net loss when a token drops fast from peak back near entry.
+- **Removed Fake Max-Slippage Penalty on Paper Sells (`sniper/bot.py`, `server/sniperManager.ts`)**:
+  - Aligned Paper Mode `sell()`, `check_exits()`, and `sellPosition()` with Paper Mode `buy()`, executing at exact live spot/quote price while retaining `fee_pct` deductions rather than subtracting the entire `slippage_pct` tolerance (e.g., `5%`) as a flat penalty on every exit.
+- **SOL 15m Red Market Regime Outlier & Cooldown Fix (`sniper/bot.py`)**:
+  - Added single-tick `>12%` outlier rejection in `_record_sol_regime_sample()` and a 180-second pause cooldown latch in `_evaluate_sol_regime()` so the bot does not flap off pause 40 seconds after a `-10%` SOL drop.
+
+---
+
 ## v1.46.0 — Unified Single-Bot Architecture (Pulse, Alpha, Smart Money, Pro Desk & Sniper Merged)
 
 **Risk Warning: Trading can lose all of your money.**

@@ -160,7 +160,7 @@ export function Sidebar({
           </div>
           <div className="flex items-center justify-between font-mono tabular-nums">
             <span>Mode</span>
-            <HoverTip text="Current isolated trading mode (PAPER or LIVE). Switch modes in the top bar.">
+            <HoverTip text="Current isolated trading mode (PAPER, DRY_RUN, or LIVE). Switch modes in the top bar.">
               <span className="font-semibold text-slate-800 dark:text-slate-200 uppercase cursor-help">
                 {sniperStatus?.mode ?? 'paper'}
               </span>

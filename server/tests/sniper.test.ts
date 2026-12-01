@@ -5200,6 +5200,277 @@ test('v1.46.0: Unified Single-Bot Engine combines Pulse, Alpha, Smart Money & Sn
   }
 });
 
+test('v1.46.1: Trailing stop never closes in a net loss after fees, Paper sell avoids flat max-slippage penalty, and SOL regime filters outliers & latches cooldown', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sniper-v1461-'));
+  try {
+    const pyScript = [
+      'import sys, types, json, time',
+      'req = types.ModuleType("requests")',
+      'req.Session = lambda: None',
+      'sys.modules["requests"] = req',
+      'sys.path.insert(0, "sniper")',
+      'import bot',
+      `TMP_DIR = ${JSON.stringify(tmpDir)}`,
+      'bot._base_dir = lambda: TMP_DIR',
+      'cfg = {**bot.CONFIG, "mode": "paper", "trade_size_usd": 2.0, "take_profit_pct": 30.0, "trailing_stop_pct": 8.0, "stop_loss_pct": 18.0, "slippage_pct": 5.0, "fee_pct": 1.0, "use_real_swap_quotes": False}',
+      'acct = bot.TradingAccount(cfg, mode="paper")',
+      // 1. RAID regression: buys at 1.0, peeks +33.4% (arms trailing), drops to +1.0% (below ~2.28% break-even after 1%+1% fees) -> MUST NOT exit in loss!
+      'acct.buy("MintRaidFix", "RAID", 1.0, meta={"dex": "pumpfun", "source": "pulse_stage2"})',
+      'acct.check_exits({"MintRaidFix": 1.334})',
+      'pos_armed = dict(acct.state["positions"]["MintRaidFix"])',
+      'acct.check_exits({"MintRaidFix": 1.01})',
+      'still_open_at_1pct = "MintRaidFix" in acct.state["positions"]',
+      // 2. When RAID bounces to +25% (still >=8% drop from +33.4% peak and above break-even), trailing_stop exits strictly in profit
+      'acct.check_exits({"MintRaidFix": 1.25})',
+      'closed_at_25pct = "MintRaidFix" not in acct.state["positions"]',
+      'pnl_after_trail = acct.state["total_pnl"]',
+      // 3. SOL regime rejects single-tick +20% outlier spike and holds pause cooldown after real >=2% drop
+      'bot._sol_regime_samples.clear()',
+      'bot._sol_outlier_pending = [None, 0]',
+      'bot._sol_pause_until = 0.0',
+      't0 = time.time() - 60.0',
+      'bot._record_sol_regime_sample(70.0, t0)',
+      'bot._record_sol_regime_sample(70.1, t0 + 12)',
+      'bot._record_sol_regime_sample(70.0, t0 + 24)',
+      'bot._record_sol_regime_sample(85.0, t0 + 36)', // single-tick +21% glitch ignored
+      'reg_after_glitch = bot._evaluate_sol_regime(cfg)',
+      'bot._record_sol_regime_sample(67.5, time.time() - 10.0)', // genuine -3.6% drop triggers pause & latches cooldown
+      'reg_pause = bot._evaluate_sol_regime(cfg)',
+      'print(json.dumps({',
+      '  "trailing_active": pos_armed["trailing_active"],',
+      '  "still_open_at_1pct": still_open_at_1pct,',
+      '  "closed_at_25pct": closed_at_25pct,',
+      '  "pnl_after_trail": round(pnl_after_trail, 4),',
+      '  "glitch_action": reg_after_glitch["action"],',
+      '  "pause_action": reg_pause["action"],',
+      '}))',
+    ].join('\n');
+
+    const raw = execFileSync('python3', ['-c', pyScript], { encoding: 'utf-8' });
+    const out = JSON.parse(raw.trim().split('\n').pop() || '{}');
+    assert.equal(out.trailing_active, true);
+    assert.equal(out.still_open_at_1pct, true, 'Must NOT sell via trailing_stop when raw gain is below round-trip break-even');
+    assert.equal(out.closed_at_25pct, true);
+    assert.ok(out.pnl_after_trail > 0.35, `Expected net profit > $0.35 on +25% exit without fake 5% paper slippage, got ${out.pnl_after_trail}`);
+    assert.equal(out.glitch_action, 'allow', 'Single-tick SOL outlier spike should be ignored');
+    assert.equal(out.pause_action, 'pause');
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('v1.46.2: Dry Run mode, pre-sign RPC simulation fail-closed, duplicate buy lock, early-buyer cluster hardening, candidate queue, outcome tracker & stage telemetry', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sniper-v1462-'));
+  try {
+    const mgr = new SniperManager({ baseDir: tmpDir, startTimers: false });
+    const kp = await Keypair.generate();
+    const signer = new ServerSignerManager(path.join(tmpDir, 'ks.json'));
+    await signer.initFromEnv(JSON.stringify(Array.from(kp.secretKey)));
+    const mockTxBase64 = createBase64MockTx(kp);
+
+    let sendCalls = 0;
+    let simShouldPass = false;
+    let delaySendMs = 0;
+
+    const mockOrchestrator = {
+      signer,
+      rpcPool: {
+        getAgreedBalanceSol: async () => ({ agreed: true, balanceSol: 1.0, readings: [1.0, 1.0] }),
+        getAgreedTokenBalanceUi: async () => ({
+          agreed: true,
+          balanceUi: 0,
+          rawAmount: '0',
+          decimals: 6,
+          readings: [0, 0],
+        }),
+        getHealthSnapshot: () => [],
+        inspectTokenOnChain: async () => ({ decimals: 6, mintAuthorityRevoked: true, freezeAuthorityRevoked: true }),
+      },
+      jupiter: {
+        getLiveSolPriceUsd: async () => 100,
+        getLastQuoteError: () => null,
+        getQuote: async (params: any) => ({
+          inputMint: params.inputMint,
+          inAmount: params.amountRaw,
+          outputMint: params.outputMint,
+          outAmount: '250000000',
+          slippageBps: params.slippageBps,
+          priceImpactPct: '0.2',
+          routePlan: [],
+        }),
+        buildSwapTransaction: async () => ({ swapTransaction: mockTxBase64 }),
+      },
+    } as unknown as BotOrchestrator;
+
+    const mockAdapter: LiveTxAdapter = {
+      simulateTransaction: async () =>
+        simShouldPass
+          ? { ok: true, unitsConsumed: 142000 }
+          : { ok: false, error: 'InstructionError: SlippageExceeded' },
+      sendSignedTransaction: async () => {
+        sendCalls += 1;
+        if (delaySendMs > 0) await new Promise((r) => setTimeout(r, delaySendMs));
+        return 'sigV1462Tx111';
+      },
+      pollConfirmation: async () => ({ status: 'confirmed' }),
+      reconcileParsedSwapSolDelta: async () => ({
+        found: true,
+        solDeltaLamports: -52_049_280,
+        feeLamports: 10_000,
+        createdAtaRentLamports: 2_039_280,
+        tokenDeltaUi: 250,
+      }),
+      findRecentSellSignature: async () => null,
+    };
+
+    mgr.attachOrchestrator(mockOrchestrator, mockAdapter);
+
+    // 1. Pre-sign simulation failure must fail closed without broadcasting
+    const failedLiveBuy = await mgr.executeLiveBuy({
+      mint: 'MintSimFail11111111111111111111111111111',
+      symbol: 'SIMF',
+      tradeSizeUsd: 5.0,
+      solPriceUsd: 100,
+    });
+    assert.equal(failedLiveBuy.ok, false);
+    assert.equal(sendCalls, 0, 'Must never broadcast when pre-sign simulation fails');
+
+    // 2. Dry Run mode switch & executeDryRunBuy fail-closed then pass without broadcasting
+    const modeSwitch = await mgr.switchMode('dry_run');
+    assert.equal(modeSwitch.ok, true);
+    assert.equal(mgr.getMode(), 'dry_run');
+
+    const dryFail = await mgr.executeDryRunBuy({
+      mint: 'MintDryFail11111111111111111111111111111',
+      symbol: 'DRYF',
+      tradeSizeUsd: 5.0,
+      solPriceUsd: 100,
+    });
+    assert.equal(dryFail.ok, false);
+    assert.equal(sendCalls, 0);
+
+    simShouldPass = true;
+    const dryOk = await mgr.executeDryRunBuy({
+      mint: 'MintDryOk1111111111111111111111111111111',
+      symbol: 'DRYO',
+      tradeSizeUsd: 5.0,
+      solPriceUsd: 100,
+    });
+    assert.equal(dryOk.ok, true);
+    assert.equal(dryOk.simulated, true);
+    assert.equal(dryOk.unitsConsumed, 142000);
+    assert.ok((dryOk.stageTimings?.quoteMs ?? 0) >= 1);
+    assert.ok((dryOk.stageTimings?.simMs ?? 0) >= 1);
+    assert.equal(sendCalls, 0, 'Dry Run must NEVER broadcast transactions');
+
+    // 3. Duplicate live BUY lock rejects concurrent attempts for same mint
+    delaySendMs = 80;
+    const dupMint = 'MintDupLock11111111111111111111111111111';
+    const [firstBuy, secondBuy] = await Promise.all([
+      mgr.executeLiveBuy({ mint: dupMint, symbol: 'DUP1', tradeSizeUsd: 5.0, solPriceUsd: 100 }),
+      mgr.executeLiveBuy({ mint: dupMint, symbol: 'DUP1', tradeSizeUsd: 5.0, solPriceUsd: 100 }),
+    ]);
+    assert.equal(firstBuy.ok, true);
+    assert.equal(secondBuy.ok, false);
+    assert.ok(String(secondBuy.error || '').toLowerCase().includes('already in progress'));
+    assert.equal(sendCalls, 1);
+
+    // 4. Python bot.py: Dry Run isolated files, Cluster detection when RugCheck unindexed, Meteora LP check, Queue + Outcomes + Stage Telemetry
+    const pyScript = [
+      'import sys, types, json, os',
+      'req = types.ModuleType("requests")',
+      'req.Session = lambda: None',
+      'sys.modules["requests"] = req',
+      'sys.path.insert(0, "sniper")',
+      'import bot',
+      `TMP_DIR = ${JSON.stringify(tmpDir)}`,
+      'bot._base_dir = lambda: TMP_DIR',
+      'cfg = {**bot.CONFIG, "mode": "dry_run", "trade_size_usd": 2.0, "take_profit_pct": 30.0, "stop_loss_pct": 18.0, "fee_pct": 1.0, "use_real_swap_quotes": False, "strict_rugcheck": False, "require_lp_locked": True, "anti_sybil_enabled": True, "early_rug_shield_enabled": True}',
+      'acct = bot.TradingAccount(cfg, mode="dry_run")',
+      'acct.buy("MintDryPy111", "DRYP", 1.0, meta={"dex": "pumpswap", "source": "pulse_stage2"})',
+      'dry_state_exists = os.path.exists(os.path.join(TMP_DIR, "dry_run_state.json"))',
+      'paper_state_exists = os.path.exists(os.path.join(TMP_DIR, "paper_state.json"))',
+      'bot._append_py_telemetry("dry_run", "BUY", "MintDryPy111", "DRYP", "orca", "pulse_stage2", 1.0, 1.0, latency_ms=145, stage_timings={"detectToScreenMs": 20, "screenSafetyMs": 45, "clusterMs": 15, "quoteMs": 30, "simMs": 35, "signSubmitMs": 0, "confirmMs": 0, "totalMs": 145})',
+      // Cluster test with identical-size buys (3 distinct wallets same SOL amount within 10s) even when RugCheck fails
+      'bot._rpc_mint_account_info = lambda m, *a: {"mint_auth": None, "freeze_auth": None, "decimals": 6, "supply_ui": 1000000.0, "disallowed_extensions": []}',
+      'bot._fetch_rugcheck_report = lambda m: None',
+      'bot._check_sell_route = lambda *a, **k: (True, "ok")',
+      'pair_cluster = {"dexId": "pumpswap", "priceUsd": "0.0001", "liquidity": {"usd": 8000}, "_pumpportal": {"early_buyers": [{"wallet": "W1", "solAmount": 0.5, "tsMs": 1000}, {"wallet": "W2", "solAmount": 0.5, "tsMs": 2500}, {"wallet": "W3", "solAmount": 0.5, "tsMs": 4000}]}}',
+      'ok_cluster, reason_cluster = bot.hard_rug_check("MintClus111", cfg, 30.0, pair=pair_cluster)',
+      // Meteora LP check no longer bypassed when require_lp_locked is True
+      'bot._fetch_rugcheck_report = lambda m: {"score_normalised": 10, "risks": [], "markets": [{"pubkey": "PoolMet", "lp": {"lpLockedPct": 12.0}}], "topHolders": [{"address": "PoolMet", "owner": "PoolMet", "pct": 70.0}, {"address": "W1", "owner": "W1", "pct": 5.0}], "creator": ""}',
+      'ok_met, reason_met = bot.hard_rug_check("MintMet111", cfg, 120.0, pair={"dexId": "meteora", "pairAddress": "PoolMet", "priceUsd": "0.0001", "liquidity": {"usd": 8000}})',
+      // Candidate queue WATCH auto-expires to REJECT after >3 retries and logs to outcomes.json
+      'for i in range(4): bot._update_candidate_queue("MintWatch111", "WTCH", "WATCH", ["rugcheck_pending"], "pending_check", score=75.0, pair={"priceUsd": "0.0001", "liquidity": {"usd": 10000}, "dexId": "pumpswap"}, source="sniper")',
+      'out_rug, _ = bot._classify_rejection_outcome(0.001, 10000.0, 0.0001, 100.0)',
+      'out_dump, _ = bot._classify_rejection_outcome(0.001, 10000.0, 0.0005, 8000.0)',
+      'out_pump, _ = bot._classify_rejection_outcome(0.001, 10000.0, 0.0016, 14000.0)',
+      'out_flat, _ = bot._classify_rejection_outcome(0.001, 10000.0, 0.00105, 10200.0)',
+      'print(json.dumps({',
+      '  "dry_state_exists": dry_state_exists,',
+      '  "paper_state_exists": paper_state_exists,',
+      '  "ok_cluster": ok_cluster,',
+      '  "reason_cluster": reason_cluster,',
+      '  "ok_met": ok_met,',
+      '  "reason_met": reason_met,',
+      '  "out_rug": out_rug,',
+      '  "out_dump": out_dump,',
+      '  "out_pump": out_pump,',
+      '  "out_flat": out_flat,',
+      '}))',
+    ].join('\n');
+
+    const raw = execFileSync('python3', ['-c', pyScript], { encoding: 'utf-8' });
+    const out = JSON.parse(raw.trim().split('\n').pop() || '{}');
+    assert.equal(out.dry_state_exists, true);
+    assert.equal(out.paper_state_exists, false);
+    assert.equal(out.ok_cluster, false, 'Identical-size coordinated early buyers must be rejected even when RugCheck is unindexed');
+    assert.ok(String(out.reason_cluster || '').toLowerCase().includes('cluster'));
+    assert.equal(out.ok_met, false, 'Meteora pools with unlocked LP must be rejected when require_lp_locked is true');
+    assert.ok(String(out.reason_met || '').toLowerCase().includes('lp'));
+    assert.equal(out.out_rug, 'RUGGED');
+    assert.equal(out.out_dump, 'DUMPED');
+    assert.equal(out.out_pump, 'PUMPED');
+    assert.equal(out.out_flat, 'FLAT');
+
+    // Verify TS SniperManager readers read candidate_queue.json, outcomes.json & telemetry.json stageBreakdown
+    const queueRes = mgr.getCandidateQueue();
+    assert.equal(queueRes.ok, true);
+    assert.equal(queueRes.counts.reject, 1);
+    assert.equal(queueRes.entries[0]?.mint, 'MintWatch111');
+    assert.equal(queueRes.entries[0]?.state, 'REJECT');
+
+    const outcomesRes = mgr.getRejectionOutcomes();
+    assert.equal(outcomesRes.ok, true);
+    assert.equal(outcomesRes.outcomes[0]?.mint, 'MintWatch111');
+
+    const scorecard = mgr.getTelemetryScorecard();
+    assert.ok(scorecard.length >= 1);
+    const orcaRow = scorecard.find((r) => r.dex === 'orca');
+    assert.equal(orcaRow?.stageBreakdown?.simMs, 35);
+
+    // 5. Hardened settings.json & Frontend UI checks
+    const savedCfg = JSON.parse(fs.readFileSync(path.join(process.cwd(), 'sniper/settings.json'), 'utf-8'));
+    assert.equal(savedCfg.auto_rug_exit, true);
+    assert.equal(savedCfg.strict_rugcheck, true);
+    assert.equal(savedCfg.require_lp_locked, true);
+    assert.equal(savedCfg.use_dex_profiles, false);
+
+    const topBarSrc = fs.readFileSync(path.join(process.cwd(), 'src/components/layout/TopBar.tsx'), 'utf-8');
+    const sidebarSrc = fs.readFileSync(path.join(process.cwd(), 'src/components/layout/Sidebar.tsx'), 'utf-8');
+    const viewSrc = fs.readFileSync(path.join(process.cwd(), 'src/components/views/PythonSniperView.tsx'), 'utf-8');
+
+    assert.equal(topBarSrc.includes('Dry Run Bal:'), true);
+    assert.equal(sidebarSrc.includes('DRY_RUN'), true);
+    assert.equal(viewSrc.includes('Candidate Verdict Queue'), true);
+    assert.equal(viewSrc.includes('Post-Rejection Outcome Tracker'), true);
+    assert.equal(viewSrc.includes('Stage Breakdown'), true);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+
 
 
 

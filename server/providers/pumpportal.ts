@@ -64,6 +64,7 @@ export interface SyntheticPumpPortalPair {
     creator_sold: boolean;
     initial_buy_sol: number;
     recent_buyers: string[];
+    early_buyers?: Array<{ wallet: string; solAmount: number; tsMs: number }>;
   };
 }
 
@@ -844,6 +845,7 @@ export class PumpPortalWsProvider {
           creator_sold: st.creatorSold,
           initial_buy_sol: Number(st.creatorInitialBuySol.toFixed(4)),
           recent_buyers: Array.from(buyers5m).slice(0, 60),
+          early_buyers: this.getEarlyBuyers(st.mint, 15),
         },
       });
     }
@@ -851,6 +853,28 @@ export class PumpPortalWsProvider {
     // Most recently active/created tokens first
     pairs.sort((a, b) => b.pairCreatedAt - a.pairCreatedAt);
     return pairs;
+  }
+
+  getEarlyBuyers(
+    mint: string,
+    limit = 15
+  ): Array<{ wallet: string; solAmount: number; tsMs: number }> {
+    const st = this.tokenStates.get(String(mint || '').trim());
+    if (!st || !Array.isArray(st.trades) || st.trades.length === 0) return [];
+    const seen = new Set<string>();
+    const out: Array<{ wallet: string; solAmount: number; tsMs: number }> = [];
+    for (const tr of st.trades) {
+      if (tr.side !== 'buy' || !tr.trader) continue;
+      if (seen.has(tr.trader)) continue;
+      seen.add(tr.trader);
+      out.push({
+        wallet: tr.trader,
+        solAmount: Number((tr.solAmount || 0).toFixed(4)),
+        tsMs: tr.tsMs,
+      });
+      if (out.length >= limit) break;
+    }
+    return out;
   }
 
   getLiveMintSnapshots(

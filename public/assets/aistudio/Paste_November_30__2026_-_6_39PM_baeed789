@@ -1,0 +1,1316 @@
+# EXISTING SOLANA ON-CHAIN EARLY-LAUNCH SNIPER BOT — COMPREHENSIVE AUDIT AND UPGRADE
+
+## IMPORTANT: THIS IS AN EXISTING PROJECT
+
+I already have an existing Solana on-chain trading bot project.
+
+Your task is NOT to blindly rebuild the project from scratch.
+
+Your task is to thoroughly inspect the existing project, understand its current architecture, identify missing or incomplete features, fix existing bugs where necessary, and upgrade it to an advanced early-launch trading system.
+
+Preserve all existing working functionality unless a specific change is necessary and justified.
+
+Do not unnecessarily rename existing functions, classes, modules, files, database fields, UI components, APIs or configuration variables.
+
+Do not delete working features.
+
+Do not replace functional implementations with placeholders.
+
+Do not pretend a feature exists merely because its UI displays it.
+
+Do not claim a feature is complete unless its implementation has been inspected and verified.
+
+If a feature already exists and works correctly, retain it.
+
+If a feature partially exists, improve it instead of creating duplicate functionality.
+
+If a feature is missing, implement it using the existing project architecture wherever possible.
+
+If an existing implementation is unsafe, incorrect or unreliable, explain the issue and repair it.
+
+---
+
+# 1. MAIN OBJECTIVE
+
+Upgrade my existing bot into an advanced Solana early-launch token trading system.
+
+The bot should be capable of:
+
+1. Detecting newly launched Solana tokens as early as technically possible.
+2. Detecting new launch events and liquidity pools directly from the blockchain.
+3. Avoiding dependency on DEX Screener for primary launch detection.
+4. Identifying genuine buying activity instead of fake coordinated buying.
+5. Detecting suspected developer-controlled and related wallets.
+6. Detecting suspicious wallet clusters and artificial trading activity.
+7. Evaluating liquidity, token authorities, holders and exit feasibility.
+8. Rejecting dangerous launches before buying.
+9. Buying eligible launches as early as possible without unnecessarily waiting.
+10. Monitoring open positions continuously.
+11. Managing partial profit-taking and trailing profit.
+12. Monitoring liquidity deterioration, developer selling and coordinated selling.
+13. Implementing emergency risk-management actions where a real executable exit is possible.
+14. Providing a clear, accurate dashboard.
+15. Maintaining accurate trade records and accounting.
+16. Operating using verified free-tier RPC infrastructure where feasible.
+17. Avoiding false claims about live trades, execution, security or profitability.
+
+The objective is early detection, evidence-based token selection, fast execution and risk management.
+
+There is no guarantee of profit or protection against all rugpulls.
+
+---
+
+# 2. FIRST STEP: AUDIT THE ENTIRE EXISTING PROJECT
+
+Before modifying code:
+
+Inspect the entire project.
+
+Review:
+
+- Project structure.
+- Backend.
+- Frontend.
+- Database.
+- Configuration.
+- Existing scanner.
+- Existing launch detection.
+- Existing RPC connections.
+- Existing trading engine.
+- Existing wallet integration.
+- Existing transaction signing.
+- Existing token security checks.
+- Existing risk scoring.
+- Existing profit management.
+- Existing trailing strategy.
+- Existing trade history.
+- Existing accounting.
+- Existing logging.
+- Existing dashboard.
+- Existing settings.
+- Existing API integrations.
+- Existing test files.
+- Existing dependencies.
+
+Prepare an audit table:
+
+| Feature | Existing implementation | Status | Required action |
+|---|---|---|---|
+| Launch detection | Describe actual code | Complete/Partial/Missing | Retain/Fix/Add |
+| RPC monitoring | Describe actual code | Complete/Partial/Missing | Retain/Fix/Add |
+| Wallet clustering | Describe actual code | Complete/Partial/Missing | Retain/Fix/Add |
+| Rug protection | Describe actual code | Complete/Partial/Missing | Retain/Fix/Add |
+| Early buying | Describe actual code | Complete/Partial/Missing | Retain/Fix/Add |
+| Profit management | Describe actual code | Complete/Partial/Missing | Retain/Fix/Add |
+| Emergency monitoring | Describe actual code | Complete/Partial/Missing | Retain/Fix/Add |
+| UI | Describe actual code | Complete/Partial/Missing | Retain/Fix/Add |
+| Accounting | Describe actual code | Complete/Partial/Missing | Retain/Fix/Add |
+| RPC failover | Describe actual code | Complete/Partial/Missing | Retain/Fix/Add |
+| Wallet security | Describe actual code | Complete/Partial/Missing | Retain/Fix/Add |
+
+The table is illustrative. Expand it to cover the entire existing project.
+
+Do not assume features are missing without checking the source code.
+
+After auditing, prepare a prioritized implementation plan.
+
+Implement the missing features and repair existing bugs in a staged manner.
+
+Do not stop after writing an audit report if the environment allows implementation.
+
+---
+
+# 3. DIRECT SOLANA LAUNCH DETECTION
+
+The bot must not rely on DEX Screener as its primary launch detection source.
+
+DEX Screener may index tokens and pools after their initial launch or trading activity.
+
+The bot must directly monitor Solana blockchain events.
+
+Use the existing architecture where possible and implement missing monitoring capabilities.
+
+Consider:
+
+- Solana WebSocket logsSubscribe.
+- Program-specific transaction monitoring.
+- Account-change monitoring.
+- Yellowstone Geyser gRPC where compatible and available.
+- Transaction decoding.
+- Account decoding.
+- Pool creation events.
+- Token mint creation events.
+- Launch events.
+- Migration events.
+- Slot monitoring.
+- Block monitoring where needed.
+- Event deduplication.
+- RPC failover.
+- Automatic reconnection.
+- Subscription recovery.
+- Event processing queues.
+- Non-blocking processing.
+
+Monitor relevant Solana launch and trading venues, including:
+
+- Pump.fun.
+- PumpSwap.
+- Raydium.
+- Meteora.
+- Other relevant Solana launchpads and liquidity protocols when verified integration is possible.
+
+Do not assume that all venues use the same launch structure.
+
+For each venue:
+
+- Identify verified program IDs.
+- Decode relevant instructions.
+- Identify the token mint.
+- Identify creator accounts.
+- Identify pool accounts.
+- Identify initial liquidity.
+- Identify token distribution.
+- Identify pool state.
+- Identify migration state where relevant.
+- Identify trading eligibility.
+- Identify venue-specific risks.
+
+Do not invent program IDs, event formats, instruction structures or integration capabilities.
+
+Use reliable documentation and verified implementation references.
+
+If a venue cannot be reliably integrated, document the limitation instead of creating a fake integration.
+
+---
+
+# 4. ULTRA-EARLY DETECTION AND ENTRY
+
+The bot must prioritize detecting launches as early as possible.
+
+Initial configurable parameters:
+
+- Preferred token age: 0 to 30 seconds.
+- Maximum eligible token age: 60 seconds.
+- Maximum age must be configurable.
+- Do not wait for DEX Screener indexing.
+- Do not wait for arbitrary 5-minute candles.
+- Do not require unnecessary historical chart data.
+- Do not require arbitrary waiting periods when mandatory checks have already passed.
+
+Token age must be based on reliable on-chain launch or relevant trading-event timestamps.
+
+The bot must distinguish between:
+
+- Token mint creation.
+- Launch event.
+- Liquidity pool creation.
+- Token becoming tradable.
+- First observed transaction.
+- First detection by the bot.
+
+These timestamps are not necessarily identical.
+
+Do not use the token mint creation timestamp alone if the token is not yet tradable.
+
+The entry decision should be based on the actual earliest relevant tradable event.
+
+Implement:
+
+- Immediate preliminary screening.
+- Concurrent independent security checks where safe.
+- Cached data when reliable and sufficiently fresh.
+- Efficient transaction decoding.
+- Asynchronous processing.
+- Configurable screening deadlines.
+- Launch prioritization.
+- Non-blocking background analysis.
+- Detection latency measurement.
+- Screening latency measurement.
+- Quote latency measurement.
+- Execution latency measurement.
+
+If a token passes mandatory checks, the bot should not impose unnecessary confirmation delays.
+
+If mandatory checks cannot be completed in the eligible time window, skip the token.
+
+Never bypass critical security checks to make the bot faster.
+
+Measure actual latency. Do not claim theoretical execution speeds as actual results.
+
+---
+
+# 5. THREE-STAGE TOKEN DECISION SYSTEM
+
+Implement or improve the following token decision system.
+
+## PASS
+
+The token has passed the required security, liquidity, execution and risk checks.
+
+It is eligible for further execution processing.
+
+PASS does not guarantee profitability.
+
+## WATCH
+
+The token is potentially interesting but does not yet have sufficient evidence for an entry.
+
+Examples:
+
+- Insufficient independent buying.
+- Uncertain wallet relationships.
+- Liquidity still developing.
+- Insufficient exit-route evidence.
+- Incomplete non-critical information.
+- Risk score not yet within the eligible range.
+
+WATCH tokens must be continuously monitored without automatically buying.
+
+If a token exceeds the maximum eligible age, it must expire from early-entry eligibility.
+
+## REJECT
+
+Reject the token when:
+
+- A critical security check fails.
+- Unacceptable token restrictions are detected.
+- Liquidity is insufficient.
+- Exit feasibility is unacceptable.
+- Severe developer or insider risk is detected.
+- Suspicious coordinated activity exceeds configured thresholds.
+- Required transaction validation fails.
+- Risk exceeds the configured maximum.
+
+Every rejection must have an understandable reason.
+
+Do not silently discard tokens.
+
+---
+
+# 6. ADVANCED RUGPULL AND TOKEN SECURITY PROTECTION
+
+Evaluate each token before buying.
+
+## Token authorities
+
+Inspect:
+
+- Mint authority.
+- Freeze authority.
+- Authority revocation.
+- Token-2022 features.
+- Permanent delegate.
+- Transfer hooks.
+- Transfer restrictions.
+- Nonstandard token behavior.
+- Token account restrictions.
+- Relevant metadata and token properties.
+
+Do not assume that all tokens use the same token program.
+
+## Liquidity security
+
+Inspect:
+
+- Initial liquidity.
+- Current liquidity.
+- Pool reserves.
+- Liquidity concentration.
+- Pool ownership.
+- Liquidity withdrawal capability.
+- Liquidity changes.
+- Actual executable liquidity.
+- Exit liquidity.
+- Expected price impact.
+- Available routes.
+- Pool-specific risks.
+
+Do not assume that liquidity is locked simply because a token is listed on a launchpad.
+
+Do not assume that a displayed liquidity figure is fully executable.
+
+## Holder distribution
+
+Analyze:
+
+- Largest holders.
+- Top 5 holders.
+- Top 10 holders.
+- Top 20 holders.
+- Creator holdings.
+- Creator-linked holdings.
+- Suspected insider holdings.
+- Cluster-adjusted holder concentration.
+- Supply concentration.
+- Token distribution.
+
+Exclude pool accounts, verified protocol accounts, burn addresses and other relevant non-user accounts from holder calculations when appropriate.
+
+Document the calculation.
+
+## Developer risks
+
+Monitor:
+
+- Creator holdings.
+- Creator selling.
+- Creator transfers.
+- Creator wallet funding.
+- Creator-related wallet distribution.
+- Creator-linked sales.
+- Creator-related liquidity removal.
+- Previous launch behavior.
+- Suspicious historical behavior.
+
+Do not automatically label a developer malicious without sufficient evidence.
+
+Use evidence and confidence levels.
+
+---
+
+# 7. ADVANCED FAKE BUYER DETECTION AND WALLET CLUSTERING
+
+This is one of the most important features of the upgraded bot.
+
+Many newly launched tokens have fake or artificial buying activity.
+
+A creator may fund multiple wallets and use them to create artificial buyer counts, volume and price movement.
+
+The bot must not treat each wallet as an independent buyer automatically.
+
+## Wallet relationship analysis
+
+Investigate:
+
+- Shared funding source.
+- Direct SOL transfers.
+- Shared intermediary funding wallets.
+- Similar funding amounts.
+- Funding shortly before launch.
+- Similar transaction timing.
+- Similar buying amounts.
+- Similar transaction structures.
+- Shared intermediary accounts.
+- Wallet interactions.
+- Token transfers between wallets.
+- Creator-related wallet connections.
+- Previous launch participation.
+- Coordinated selling.
+- Repeated activity across launches.
+- Wallet activity patterns.
+
+## Wallet clustering
+
+Implement a wallet relationship graph.
+
+Wallets are nodes.
+
+Relationships are edges.
+
+Possible relationships include:
+
+- Direct funding.
+- Shared funding source.
+- Token transfers.
+- Coordinated purchases.
+- Coordinated sales.
+- Shared launch activity.
+- Repeated transaction patterns.
+
+Use confidence levels for suspected wallet relationships.
+
+Do not definitively claim that wallets belong to the same person based only on common funding.
+
+Shared funding may also occur through exchanges, services or other legitimate sources.
+
+## Fake buying detection
+
+Analyze:
+
+- Number of wallets buying.
+- Number of suspected linked wallets.
+- Number of estimated independent wallets.
+- Percentage of buying from suspected clusters.
+- Percentage of volume from suspected clusters.
+- Cluster-adjusted buying volume.
+- Cluster-adjusted buyer counts.
+- Creator-linked activity.
+- Repeated purchase sizes.
+- Transaction timing.
+- Coordinated activity.
+- Artificial volume.
+- Circular token transfers.
+- Coordinated buying and selling.
+- Independent selling activity.
+
+Do not rely on total buyers alone.
+
+Do not rely on volume alone.
+
+Do not rely on a green candle alone.
+
+Do not rely on market capitalization alone.
+
+Do not rely on price increase alone.
+
+Use multiple independent signals.
+
+## Wallet cluster risk report
+
+For each token, display:
+
+- Total buyer wallets.
+- Estimated independent buyer count.
+- Suspected linked buyer count.
+- Creator-linked buyer count.
+- Cluster-adjusted volume.
+- Percentage of buying from suspected clusters.
+- Cluster confidence.
+- Cluster evidence.
+- Top wallet clusters.
+- Relevant funding relationships.
+
+If suspected coordinated buying exceeds configurable risk thresholds, reject or WATCH the token.
+
+Do not automatically reject every token with common funding sources.
+
+Use confidence-weighted evidence.
+
+---
+
+# 8. GENUINE DEMAND ANALYSIS
+
+The bot must attempt to distinguish genuine market demand from artificial activity.
+
+Evaluate:
+
+- Independent wallet participation.
+- Wallet history.
+- Funding history.
+- Buying diversity.
+- Purchase amount diversity.
+- Buying timing.
+- Transaction diversity.
+- Seller participation.
+- Buy-to-sell ratio.
+- Cluster-adjusted buying volume.
+- Liquidity depth.
+- Executable market depth.
+- Price movement relative to actual liquidity.
+- Creator-linked participation.
+- Suspected coordinated activity.
+
+Avoid simplistic rules such as:
+
+- Buy if 100 buyers appear.
+- Buy if volume reaches a fixed value.
+- Buy if price increases by 50%.
+- Buy if a token is trending.
+
+Use configurable evidence-based eligibility rules.
+
+A token with a large buyer count but concentrated wallet clusters must not be considered attractive automatically.
+
+A token with fewer buyers but credible independent participation and sufficient executable liquidity may be eligible for further analysis.
+
+Do not guarantee that the bot can identify every independent wallet accurately.
+
+---
+
+# 9. DYNAMIC RISK SCORING ENGINE
+
+Implement a configurable risk engine.
+
+Evaluate:
+
+- Token authorities.
+- Token restrictions.
+- Liquidity.
+- Liquidity ownership.
+- Liquidity concentration.
+- Holder concentration.
+- Developer activity.
+- Creator wallet history.
+- Wallet clusters.
+- Artificial buying.
+- Independent buying.
+- Exit feasibility.
+- Price impact.
+- Token age.
+- Venue-specific risk.
+- Transaction simulation.
+- RPC reliability.
+- Data completeness.
+
+The risk score must be based on actual evidence.
+
+Display:
+
+- Overall risk score.
+- Risk category.
+- Confidence level.
+- Individual risk flags.
+- Supporting evidence.
+- BUY eligibility.
+- WATCH reasons.
+- REJECT reasons.
+
+Critical security failures must not be overridden by a high volume or popularity score.
+
+Use configurable thresholds.
+
+External risk tools may supplement the risk engine, but must not replace independent checks.
+
+Consider RugCheck, explorers, Jupiter, DEX Screener and other verified sources where relevant.
+
+Do not fabricate external data or scores.
+
+---
+
+# 10. FAST PRE-BUY EXECUTION PIPELINE
+
+Before every BUY:
+
+1. Confirm the token is eligible.
+2. Confirm the token age is within the configured limit.
+3. Confirm mandatory security checks passed.
+4. Confirm liquidity is sufficient.
+5. Confirm exit feasibility is acceptable.
+6. Confirm risk is below the configured maximum.
+7. Obtain a fresh executable quote.
+8. Verify price impact.
+9. Verify slippage.
+10. Simulate the transaction where supported.
+11. Verify the route.
+12. Check wallet balance.
+13. Check fees.
+14. Check account creation requirements.
+15. Check transaction freshness.
+16. Confirm the token has not become ineligible during processing.
+17. Confirm no duplicate position exists.
+18. Confirm the position limit has not been exceeded.
+19. Confirm the BUY concurrency limit has not been exceeded.
+20. Execute only if the mandatory checks pass.
+
+Use efficient processing to reduce unnecessary latency.
+
+Do not sacrifice mandatory safety checks for speed.
+
+Do not assume a simulated BUY or SELL guarantees a future execution.
+
+---
+
+# 11. INITIAL TRADING CONFIGURATION
+
+Retain existing configuration where already implemented and functioning correctly.
+
+If missing, implement the following as configurable defaults:
+
+- Maximum simultaneous positions: 10.
+- Maximum simultaneous BUY transactions: 3.
+- Initial investment: 0.005 SOL per position.
+- Preferred token age: 0 to 30 seconds.
+- Maximum eligible token age: 60 seconds.
+- No averaging down.
+- No unlimited BUY retries.
+- No duplicate buys.
+- No buying rejected tokens.
+- No automatic buying of WATCH tokens.
+- No automatic position increases unless explicitly configured.
+
+These settings must be editable from the UI.
+
+The bot must validate capital availability before initiating new positions.
+
+---
+
+# 12. PROFIT TARGETS AND SELLING SYSTEM
+
+Retain existing profit-target and trailing-profit functionality if it is already working correctly.
+
+If missing or incomplete, implement configurable partial profit targets.
+
+Example configuration:
+
+- Sell 25% of the original quantity at +20%.
+- Sell 25% of the original quantity at +40%.
+- Sell 25% of the original quantity at +80%.
+- Manage the remaining 25% using trailing profit.
+
+These are example settings and must be configurable.
+
+The bot must track actual remaining quantity.
+
+Do not calculate subsequent partial sells using an incorrect remaining-quantity percentage when the configuration specifies percentages of original quantity.
+
+Implement:
+
+- Partial sells.
+- Profit targets.
+- Trailing profit.
+- Peak tracking.
+- Trailing activation.
+- Trailing thresholds.
+- Exit route monitoring.
+- Position management.
+- Emergency exit rules.
+- Sell retry limits.
+- Transaction confirmation.
+- Actual fill tracking.
+
+## Trailing profit example
+
+If the bot buys at 100:
+
+- Price rises to 120.
+- Trailing profit may activate.
+- Price rises to 150.
+- The bot records a peak of 150.
+- If the configured trailing threshold is 5%, a drop to the trigger level may initiate a sell.
+
+Use actual price and position data.
+
+Do not claim a sell was completed unless the transaction and fill are verified.
+
+---
+
+# 13. EMERGENCY POSITION MONITORING
+
+Continuously monitor open positions.
+
+Monitor:
+
+- Liquidity removal.
+- Liquidity deterioration.
+- Creator selling.
+- Creator-linked wallet selling.
+- Coordinated insider selling.
+- Large holder selling.
+- Severe price deterioration.
+- Exit route failures.
+- Sell simulation failures.
+- Suspicious account changes.
+- Pool reserve changes.
+- Token restrictions.
+- Unusual transaction activity.
+
+Implement configurable emergency rules.
+
+If a critical risk condition occurs:
+
+1. Reassess the position.
+2. Check the current executable exit route.
+3. Check liquidity.
+4. Check price impact.
+5. Check slippage.
+6. Check transaction feasibility.
+7. Attempt a configured emergency exit where realistically executable.
+8. Record the actual outcome.
+
+Do not claim an emergency exit is guaranteed.
+
+If a token becomes unsellable or liquidity disappears, report the failure accurately.
+
+---
+
+# 14. RPC ARCHITECTURE AND FREE-TIER PROVIDERS
+
+Prioritize free RPC infrastructure.
+
+Research and verify current official documentation, limits and capabilities before implementing integrations.
+
+Evaluate:
+
+- Helius.
+- Alchemy.
+- Chainstack.
+- PublicNode.
+- Official Solana public RPC.
+- Other credible providers if useful.
+
+Do not require paid subscriptions as mandatory dependencies.
+
+Do not invent free-tier limits or capabilities.
+
+Implement a configurable RPC system.
+
+Support:
+
+- Primary RPC.
+- Secondary RPC.
+- WebSocket connections.
+- HTTP requests.
+- RPC health monitoring.
+- Rate-limit handling.
+- Connection recovery.
+- Subscription recovery.
+- Failover.
+- Timeouts.
+- Request retry policies.
+- Latency monitoring.
+- Data consistency validation.
+
+Distinguish:
+
+- RPC request limits.
+- WebSocket connection limits.
+- WebSocket subscription limits.
+- Transaction submission limits.
+- Compute limits.
+- Data access limitations.
+- Geyser or gRPC availability.
+
+Do not assume all providers support the same methods or streams.
+
+The bot must continue to operate safely when an RPC provider fails.
+
+Do not allow RPC failover to silently compromise data integrity.
+
+---
+
+# 15. TRANSACTION EXECUTION AND WALLET SECURITY
+
+Retain the existing wallet architecture if it is safe and functional.
+
+Implement missing security features.
+
+Requirements:
+
+- Server-side transaction signing.
+- Secure private key storage.
+- Never expose private keys in frontend code.
+- Never expose private keys in logs.
+- Never expose private keys in API responses.
+- Never hardcode private keys in source code.
+- Validate transactions before signing.
+- Validate transaction contents.
+- Prevent unauthorized signing.
+- Separate watch-only wallet functionality from transaction-signing functionality.
+- Mainnet execution must be explicitly enabled.
+
+Implement separate operating modes:
+
+- WATCH_ONLY.
+- PAPER_TRADING.
+- DRY_RUN.
+- LIVE_TRADING.
+
+LIVE_TRADING must require explicit activation.
+
+Never execute real transactions during code development, auditing, testing or initial upgrades unless explicitly authorized.
+
+Never claim that a real transaction occurred unless the signature and actual transaction details are verified.
+
+---
+
+# 16. ACCOUNTING AND REAL TRANSACTION VERIFICATION
+
+Retain the existing accounting system if accurate and functional.
+
+Fix any incorrect accounting.
+
+Track:
+
+- Token mint.
+- Token name.
+- Token symbol.
+- Creator.
+- Pool.
+- Venue.
+- Entry price.
+- Exit price.
+- Actual token quantity.
+- Actual SOL spent.
+- Actual SOL received.
+- Network base fees.
+- Priority fees.
+- DEX fees where verifiable.
+- Jupiter fees where applicable.
+- ATA creation costs.
+- Rent-related costs.
+- Slippage.
+- Price impact.
+- Realized P&L.
+- Unrealized P&L.
+- Available capital.
+- Invested capital.
+- Transaction signature.
+- Transaction status.
+- Confirmation status.
+- Timestamp.
+
+Do not invent fees.
+
+Do not double-count fees.
+
+Do not use theoretical price as a substitute for actual fill data.
+
+Use wallet balances and verified transactions as the source of truth where appropriate.
+
+---
+
+# 17. DASHBOARD AND USER INTERFACE UPGRADE
+
+Inspect the existing dashboard first.
+
+Preserve its existing visual design and working functionality unless changes are necessary.
+
+Upgrade the dashboard to display:
+
+## Live token feed
+
+- Token name.
+- Token symbol.
+- Token mint.
+- Token age.
+- Launch venue.
+- Creator.
+- Pool.
+- Liquidity.
+- Market capitalization where reliably available.
+- Price.
+- Price changes.
+- Risk score.
+- Risk category.
+- Independent buyer estimate.
+- Total buyer count.
+- Suspected linked buyer count.
+- Cluster-adjusted volume.
+- Holder concentration.
+- Creator holdings.
+- Buy eligibility.
+- Rejection reason.
+
+## Scanner tabs
+
+- All.
+- Eligible.
+- WATCH.
+- REJECT.
+- Open positions.
+- Completed trades.
+
+Each tab must display the correct filtered data.
+
+If the existing UI already has these tabs, fix them rather than replacing them.
+
+## Token analysis panel
+
+Display:
+
+- Token authorities.
+- Liquidity analysis.
+- Holder distribution.
+- Creator analysis.
+- Wallet cluster analysis.
+- Risk flags.
+- Independent buying estimates.
+- Suspicious activity.
+- Available sell routes.
+- Price impact.
+- Execution feasibility.
+- Decision status.
+
+## Position dashboard
+
+Display:
+
+- Open positions.
+- Token quantity.
+- Entry price.
+- Current price.
+- Position value.
+- Unrealized P&L.
+- Realized P&L.
+- Partial sell history.
+- Trailing peak.
+- Trailing state.
+- Liquidity status.
+- Emergency status.
+- Actual transaction status.
+
+## RPC dashboard
+
+Display:
+
+- Provider.
+- Connection status.
+- Latency.
+- Errors.
+- Rate-limit status.
+- Failover status.
+- WebSocket status.
+- Subscription status.
+- Last successful update.
+
+## Logs
+
+Provide readable logs.
+
+Logs must explain:
+
+- Token detection.
+- Screening.
+- Risk assessment.
+- Wallet clustering.
+- BUY eligibility.
+- WATCH decisions.
+- REJECT decisions.
+- Quote requests.
+- Transaction simulations.
+- Transaction submission.
+- Transaction confirmation.
+- SELL decisions.
+- Emergency actions.
+- RPC errors.
+
+Never display private keys or sensitive credentials.
+
+---
+
+# 18. WATCHLIST AND REJECTED TOKENS
+
+Do not silently discard rejected tokens.
+
+Retain records for analysis.
+
+Display:
+
+- Token.
+- Launch timestamp.
+- Detection timestamp.
+- Token age.
+- Risk score.
+- Rejection reason.
+- Risk flags.
+- Wallet clusters.
+- Liquidity.
+- Holder concentration.
+- Creator activity.
+- Independent buyer estimates.
+- Price history where available.
+
+Allow historical analysis.
+
+Track how rejected tokens perform after rejection.
+
+Track how WATCH tokens perform.
+
+Track eligible tokens that were not purchased due to capital or concurrency limits.
+
+Do not automatically lower security thresholds simply because a rejected token later rises in price.
+
+Do not use hindsight to falsely claim that a token was safe at the time of detection.
+
+---
+
+# 19. HISTORICAL EVALUATION AND PAPER TRADING
+
+Before live trading, implement or improve evaluation capabilities.
+
+Measure:
+
+- Detection latency.
+- Token age at detection.
+- Token age at entry.
+- Screening latency.
+- Quote latency.
+- Transaction latency.
+- Price movement before entry.
+- Rejected token performance.
+- WATCH token performance.
+- Eligible token performance.
+- False-positive rejection.
+- False-negative security decisions.
+- Fake wallet detection accuracy.
+- Liquidity deterioration.
+- Exit feasibility.
+- Slippage.
+- Transaction success rate.
+- Simulated P&L.
+- Actual P&L where applicable.
+- Fees.
+- Failed transactions.
+- Missed launches.
+
+Paper trading must use realistic assumptions.
+
+Do not assume all tokens can be purchased at the displayed price.
+
+Do not assume all tokens can be sold.
+
+Do not assume that a chart price is executable.
+
+Do not recommend live trading merely because the bot has compiled successfully.
+
+---
+
+# 20. PERFORMANCE AND RELIABILITY
+
+Improve existing implementation where necessary.
+
+Consider:
+
+- Asynchronous execution.
+- Event queues.
+- Concurrent screening.
+- Non-blocking operations.
+- Efficient caching.
+- Rate-limit management.
+- Memory management.
+- Connection recovery.
+- Transaction deduplication.
+- Position deduplication.
+- Background monitoring.
+- Logging.
+- Error recovery.
+- Graceful shutdown.
+- Restart recovery.
+- Persistent positions.
+- State reconciliation.
+
+Do not create excessive RPC requests.
+
+Do not implement aggressive retry loops that consume free-tier quotas.
+
+Do not silently ignore failed security checks.
+
+Do not assume missing data is safe.
+
+If critical data is unavailable, the token must not pass mandatory security checks.
+
+---
+
+# 21. TESTING AND VERIFICATION
+
+After modifying the project:
+
+1. Run available tests.
+2. Add tests for new functionality.
+3. Fix broken tests where appropriate.
+4. Check frontend and backend compatibility.
+5. Check API compatibility.
+6. Check database compatibility.
+7. Check configuration compatibility.
+8. Check scanner filtering.
+9. Check duplicate detection.
+10. Check risk engine.
+11. Check wallet cluster calculations.
+12. Check position management.
+13. Check partial selling.
+14. Check trailing profit.
+15. Check emergency monitoring.
+16. Check accounting.
+17. Check RPC failover.
+18. Check error handling.
+19. Check restart recovery.
+20. Check WATCH_ONLY.
+21. Check PAPER_TRADING.
+22. Check DRY_RUN.
+
+Do not execute real Mainnet trades during these tests.
+
+Use mocked transactions, simulated transactions or safe test environments where appropriate.
+
+Report test results accurately.
+
+Do not claim tests passed if they were not executed.
+
+---
+
+# 22. IMPLEMENTATION STRATEGY
+
+Do not make a huge uncontrolled rewrite.
+
+Implement in stages.
+
+### Stage 1: Audit
+
+Inspect the complete existing project and report its current architecture and missing features.
+
+### Stage 2: Core launch detection
+
+Upgrade or implement direct Solana launch monitoring.
+
+### Stage 3: Security engine
+
+Upgrade or implement token authorities, liquidity, holder concentration and developer analysis.
+
+### Stage 4: Wallet clustering
+
+Upgrade or implement suspicious wallet detection and cluster-adjusted buying analysis.
+
+### Stage 5: Early-entry decision engine
+
+Implement PASS, WATCH and REJECT decisions.
+
+### Stage 6: Execution validation
+
+Upgrade quote, slippage, simulation and transaction validation.
+
+### Stage 7: Position management
+
+Upgrade profit targets, trailing profit and emergency monitoring.
+
+### Stage 8: Accounting
+
+Verify and repair transaction accounting.
+
+### Stage 9: Dashboard
+
+Upgrade the existing UI without breaking working functionality.
+
+### Stage 10: Testing
+
+Run tests and verify the implementation.
+
+### Stage 11: Paper trading
+
+Evaluate real-time detection and simulated execution without real funds.
+
+### Stage 12: Live readiness
+
+Prepare a detailed readiness report.
+
+LIVE_TRADING must remain disabled until explicitly authorized.
+
+---
+
+# 23. CHANGE MANAGEMENT
+
+Before modifying a file:
+
+- Understand its purpose.
+- Understand its dependencies.
+- Understand how it interacts with other files.
+- Identify potential regressions.
+- Preserve working functionality.
+
+When modifying existing code:
+
+- Do not unnecessarily rename functions.
+- Do not unnecessarily rename classes.
+- Do not unnecessarily rename modules.
+- Do not unnecessarily change APIs.
+- Do not remove existing settings.
+- Do not delete existing trade history.
+- Do not delete existing database records.
+- Do not reset wallet balances.
+- Do not overwrite configuration without preserving existing values.
+- Do not remove working scanner features.
+- Do not remove working strategy features.
+
+If a database migration is required, implement a safe migration.
+
+If a dependency change is required, explain it.
+
+If a feature cannot be completed, document the limitation and do not pretend it is complete.
+
+---
+
+# 24. FINAL REPORT
+
+After implementation, provide:
+
+## A. Existing functionality retained
+
+List the existing features that were inspected and preserved.
+
+## B. Bugs fixed
+
+List the bugs and their actual fixes.
+
+## C. Features added
+
+List newly implemented features.
+
+## D. Features improved
+
+List existing features that were upgraded.
+
+## E. Features still missing
+
+List features that remain incomplete.
+
+## F. Security improvements
+
+Explain the actual security checks implemented.
+
+## G. Early-launch detection
+
+Explain:
+
+- What launch events are monitored.
+- Which venues are supported.
+- Actual detection mechanism.
+- Detection latency measured during tests.
+- Limitations.
+
+## H. Wallet cluster analysis
+
+Explain:
+
+- What wallet relationships are detected.
+- What signals are used.
+- What confidence levels mean.
+- Limitations.
+
+## I. Trading logic
+
+Explain:
+
+- Eligibility rules.
+- BUY decision.
+- Risk checks.
+- SELL decision.
+- Profit management.
+- Emergency monitoring.
+
+## J. Testing results
+
+Provide actual tests and results.
+
+## K. Live trading readiness
+
+Clearly state whether the bot is ready for live trading.
+
+Do not recommend live trading if essential functionality has not been verified.
+
+## L. Files modified
+
+Provide a list of files changed and explain what each change does.
+
+## M. Configuration
+
+Explain any new settings and their defaults.
+
+## N. Remaining risks
+
+Explain what the bot still cannot reliably detect or prevent.
+
+---
+
+# 25. FINAL INSTRUCTIONS
+
+The most important priorities are:
+
+1. Detect new tradable tokens directly from Solana as early as possible.
+2. Do not wait for DEX Screener indexing.
+3. Do not buy blindly based on buyer counts, volume or price increases.
+4. Identify suspected fake buying and coordinated wallet activity.
+5. Analyze liquidity, authorities, holders and creator activity.
+6. Prioritize executable liquidity and genuine independent demand.
+7. Make early decisions without unnecessary delays.
+8. Preserve existing working functionality.
+9. Implement missing features instead of rebuilding everything.
+10. Keep live trading disabled during development and testing.
+11. Verify actual implementation.
+12. Report limitations honestly.
+
+Begin by inspecting the existing project.
+
+Do not start by rewriting the entire project.
+
+First identify what is already implemented, what works, what is broken and what is missing.
+
+Then proceed with a structured upgrade of the existing bot.

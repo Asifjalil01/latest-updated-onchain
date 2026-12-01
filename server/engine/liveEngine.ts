@@ -49,6 +49,9 @@ export interface ExecutionProgressEvent {
 }
 
 export interface LiveTxAdapter {
+  simulateTransaction?: (
+    rawTx: Uint8Array
+  ) => Promise<{ ok: boolean; error?: string; err?: unknown; unitsConsumed?: number; logs?: string[] }>;
   sendSignedTransaction: (
     rawTx: Uint8Array,
     maxRetries: number,
@@ -78,6 +81,10 @@ export interface LiveTxAdapter {
 
 export class DefaultLiveTxAdapter implements LiveTxAdapter {
   constructor(private readonly rpcPool: SolanaRpcPool) {}
+
+  async simulateTransaction(rawTx: Uint8Array) {
+    return this.rpcPool.simulateVersionedTransaction(rawTx);
+  }
 
   async sendSignedTransaction(
     rawTx: Uint8Array,
@@ -313,6 +320,15 @@ export class LiveExecutionEngine {
       return { ok: false, error: `On-chain balance already held for ${token.symbol}; rebuy blocked.` };
     }
 
+    const quoteImpactPct = Number(quote.priceImpactPct ?? 0);
+    const maxImpactPct = Math.max((Number(settings.slippageBps || 500) / 100) * 1.5, 15);
+    if (Number.isFinite(quoteImpactPct) && quoteImpactPct > maxImpactPct) {
+      return {
+        ok: false,
+        error: `Pre-buy safety blocked: Jupiter price impact ${quoteImpactPct.toFixed(2)}% > ${maxImpactPct.toFixed(1)}% cap`,
+      };
+    }
+
     const quotedTokensOut = Number(quote.outAmount) / 10 ** decimals;
     const quotedPriceUsd = quotedTokensOut > 0 ? (solAmount / quotedTokensOut) * solPriceUsd : token.priceUsd;
 
@@ -355,6 +371,23 @@ export class LiveExecutionEngine {
       };
     }
 
+    const txBytes = Buffer.from(swapTxResp.swapTransaction, 'base64');
+    const versionedTx = VersionedTransaction.deserialize(txBytes);
+    if (jitoDontFrontActive) {
+      injectDontFrontMarker(versionedTx);
+    }
+
+    if (typeof this.txAdapter.simulateTransaction === 'function') {
+      const unsignedRaw = versionedTx.serialize();
+      const simRes = await this.txAdapter.simulateTransaction(unsignedRaw);
+      if (!simRes?.ok) {
+        return {
+          ok: false,
+          error: simRes?.error || 'Pre-sign transaction simulation failed (fail-closed)',
+        };
+      }
+    }
+
     this.emitProgress({
       mint: token.mint,
       symbol: token.symbol,
@@ -366,11 +399,6 @@ export class LiveExecutionEngine {
       timestampMs: Date.now(),
     });
 
-    const txBytes = Buffer.from(swapTxResp.swapTransaction, 'base64');
-    const versionedTx = VersionedTransaction.deserialize(txBytes);
-    if (jitoDontFrontActive) {
-      injectDontFrontMarker(versionedTx);
-    }
     await this.signer.signVersionedTransaction(versionedTx);
     const rawSigned = versionedTx.serialize();
 

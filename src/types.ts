@@ -36,6 +36,9 @@ export type {
   OrphanSweepResult,
   BacktestRequest,
   BacktestResult,
+  CandidateQueueEntry,
+  RejectionOutcomeRecord,
+  StageLatencyBreakdown,
 } from '../server/types';
 
 export interface SettingsHistoryEntry {
@@ -57,7 +60,7 @@ export interface ExecutionProgressEvent {
 }
 
 export interface SniperStatusSummary {
-  mode: 'paper' | 'live';
+  mode: 'paper' | 'live' | 'dry_run';
   running: boolean;
   openCount: number;
   solPriceUsd: number | null;
