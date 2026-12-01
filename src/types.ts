@@ -72,20 +72,16 @@ export interface SniperStatusSummary {
 }
 
 export type {
-  ArbMode,
-  ArbLogCategory,
-  ArbSettings,
-  ArbSecurityCheckItem,
-  ArbDiscoveredPool,
-  ArbDiscoveredToken,
-  ArbOpportunity,
-  ArbPosition,
-  ArbTradeRecord,
-  ArbLogEntry,
-  ArbWalletSnapshot,
-  ArbMetricsSnapshot,
-  ArbStatusSnapshot,
-} from '../server/arbitrageTypes';
+  ProMode,
+  ProLogCategory,
+  ProShieldSettings,
+  ProShieldCheckItem,
+  ProTestToken,
+  ProPosition,
+  ProTradeRecord,
+  ProLogEntry,
+  ProStatusSnapshot,
+} from '../server/proShieldTypes';
 
 export type AppTab =
   | 'dashboard'
@@ -94,4 +90,4 @@ export type AppTab =
   | 'settings'
   | 'logs'
   | 'wallets'
-  | 'arbitrage';
+  | 'pro_shield';

@@ -9,7 +9,7 @@ import { KillSwitchModal } from './components/modals/KillSwitchModal';
 import { CommandPalette } from './components/modals/CommandPalette';
 import { WalletsView } from './components/views/WalletsView';
 import { PythonSniperView } from './components/views/PythonSniperView';
-import { ArbitrageView } from './components/views/ArbitrageView';
+import { ProShieldView } from './components/views/ProShieldView';
 
 export default function App() {
   const {
@@ -74,8 +74,8 @@ export default function App() {
             <PythonSniperView section="tools" />
           </div>
         );
-      case 'arbitrage':
-        return <ArbitrageView />;
+      case 'pro_shield':
+        return <ProShieldView />;
       default:
         return <PythonSniperView section="dashboard" />;
     }

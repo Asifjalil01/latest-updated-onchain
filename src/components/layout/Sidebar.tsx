@@ -58,10 +58,10 @@ const NAV_ITEMS: Array<{
     icon: Wallet,
   },
   {
-    id: 'arbitrage',
-    label: 'Spot Arbitrage',
-    description: 'Standalone Python cross-DEX atomic spot arbitrage bot for newly launched Solana tokens.',
-    icon: ArrowLeftRight,
+    id: 'pro_shield',
+    label: 'Pro Shield Bot',
+    description: 'Testing bot with 5 loss-minimization strategies: Smart Money quorum, Jito bundle protection, 100% LP lock, dynamic partial selling, and Sybil cluster filtering.',
+    icon: ShieldCheck,
   },
 ];
 

@@ -1,0 +1,15 @@
+{
+  "mode": "paper",
+  "availableSol": 10,
+  "cashUsd": 732.299943615016,
+  "realizedPnlSol": 0,
+  "realizedPnlUsd": 0,
+  "todayPnlSol": 0,
+  "todayPnlUsd": 0,
+  "executedBuys": 0,
+  "blockedTrades": 0,
+  "closedTrades": 0,
+  "winningTrades": 0,
+  "positions": [],
+  "trades": []
+}

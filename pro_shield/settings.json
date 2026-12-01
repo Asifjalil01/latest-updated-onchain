@@ -1,0 +1,20 @@
+{
+  "mode": "paper",
+  "tradingEnabled": true,
+  "tradeSizeSol": 0.05,
+  "maxOpenPositions": 3,
+  "maxDailyLossSol": 0.15,
+  "smartMoneyQuorum": 2,
+  "jitoTipSol": 0.0005,
+  "useJitoBundles": true,
+  "maxSlippageBps": 150,
+  "minLpLockedPct": 100,
+  "blockUnlockedLp": true,
+  "partialTakeProfitPct": 50,
+  "partialSellFractionPct": 50,
+  "trailingStopLossPct": 8,
+  "maxSharedFunderCount": 2,
+  "freshWalletMinutes": 15,
+  "blockRepeatRuggers": true,
+  "maxRugCheckScore": 25
+}
