@@ -71,10 +71,27 @@ export interface SniperStatusSummary {
   uptimeSec: number;
 }
 
+export type {
+  ArbMode,
+  ArbLogCategory,
+  ArbSettings,
+  ArbSecurityCheckItem,
+  ArbDiscoveredPool,
+  ArbDiscoveredToken,
+  ArbOpportunity,
+  ArbPosition,
+  ArbTradeRecord,
+  ArbLogEntry,
+  ArbWalletSnapshot,
+  ArbMetricsSnapshot,
+  ArbStatusSnapshot,
+} from '../server/arbitrageTypes';
+
 export type AppTab =
   | 'dashboard'
   | 'signals'
   | 'history'
   | 'settings'
   | 'logs'
-  | 'wallets';
+  | 'wallets'
+  | 'arbitrage';

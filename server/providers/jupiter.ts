@@ -41,6 +41,22 @@ export interface JupiterSwapResponse {
   prioritizationFeeLamports?: number;
 }
 
+export interface JupiterSerializedInstruction {
+  programId: string;
+  accounts: Array<{ pubkey: string; isSigner: boolean; isWritable: boolean }>;
+  data: string;
+}
+
+export interface JupiterSwapInstructionsResponse {
+  computeBudgetInstructions?: JupiterSerializedInstruction[];
+  setupInstructions?: JupiterSerializedInstruction[];
+  swapInstruction?: JupiterSerializedInstruction;
+  cleanupInstruction?: JupiterSerializedInstruction | null;
+  otherInstructions?: JupiterSerializedInstruction[];
+  addressLookupTableAddresses?: string[];
+  prioritizationFeeLamports?: number;
+}
+
 export class JupiterProvider {
   private readonly priceHttp: HttpProvider;
   private readonly swapHttp: HttpProvider;
@@ -291,6 +307,8 @@ export class JupiterProvider {
     onlyDirectRoutes?: boolean;
     allowRelaxFallback?: boolean;
     bypassCache?: boolean;
+    dexes?: string[];
+    excludeDexes?: string[];
   }): Promise<JupiterQuoteResponse | null> {
     const attempts: Array<{ restrictIntermediate: boolean; onlyDirect: boolean }> = [
       {
@@ -308,6 +326,10 @@ export class JupiterProvider {
     if (!this.apiKey && this.baseUrl === 'https://lite-api.jup.ag') {
       hosts.push({ url: 'https://api.jup.ag', client: this.fallbackSwapHttp });
     }
+
+    const dexFilterStr = Array.isArray(params.dexes) && params.dexes.length > 0 ? params.dexes.join(',') : '';
+    const exclDexStr =
+      Array.isArray(params.excludeDexes) && params.excludeDexes.length > 0 ? params.excludeDexes.join(',') : '';
 
     let lastErr: string | null = null;
     for (const host of hosts) {
@@ -329,6 +351,12 @@ export class JupiterProvider {
         if (attempt.onlyDirect) {
           qs.set('onlyDirectRoutes', 'true');
         }
+        if (dexFilterStr) {
+          qs.set('dexes', dexFilterStr);
+        }
+        if (exclDexStr) {
+          qs.set('excludeDexes', exclDexStr);
+        }
 
         try {
           const cacheTtlMs = params.bypassCache ? 0 : 1200;
@@ -337,7 +365,7 @@ export class JupiterProvider {
             { headers: this.getHeaders() },
             params.bypassCache
               ? ''
-              : `quote_${params.inputMint}_${params.outputMint}_${params.amountRaw}_${params.slippageBps}_${attempt.restrictIntermediate ? 'strict' : 'relaxed'}`,
+              : `quote_${params.inputMint}_${params.outputMint}_${params.amountRaw}_${params.slippageBps}_${attempt.restrictIntermediate ? 'strict' : 'relaxed'}_${dexFilterStr}_${exclDexStr}`,
             cacheTtlMs
           );
           if (quote && quote.outAmount && Number(quote.outAmount) > 0 && Array.isArray(quote.routePlan)) {
@@ -440,6 +468,60 @@ export class JupiterProvider {
       }
     }
     throw lastErr instanceof Error ? lastErr : new Error('Jupiter swap build failed');
+  }
+
+  async getSwapInstructions(params: {
+    quoteResponse: JupiterQuoteResponse;
+    userPublicKey: string;
+    wrapAndUnwrapSol?: boolean;
+    useSharedAccounts?: boolean;
+    dynamicComputeUnitLimit?: boolean;
+    skipUserAccountsRpcCalls?: boolean;
+  }): Promise<JupiterSwapInstructionsResponse> {
+    const bodyPayload = JSON.stringify({
+      quoteResponse: params.quoteResponse,
+      userPublicKey: params.userPublicKey,
+      wrapAndUnwrapSol: params.wrapAndUnwrapSol ?? true,
+      useSharedAccounts: params.useSharedAccounts ?? true,
+      dynamicComputeUnitLimit: params.dynamicComputeUnitLimit ?? true,
+      skipUserAccountsRpcCalls: params.skipUserAccountsRpcCalls ?? false,
+    });
+
+    const hosts: Array<{ url: string; client: HttpProvider }> = [
+      { url: this.baseUrl, client: this.swapHttp },
+    ];
+    if (!this.apiKey && this.baseUrl === 'https://lite-api.jup.ag') {
+      hosts.push({ url: 'https://api.jup.ag', client: this.fallbackSwapHttp });
+    }
+
+    let lastErr: unknown;
+    for (let i = 0; i < hosts.length; i++) {
+      const host = hosts[i];
+      if (host.client.isRateLimited() && i < hosts.length - 1) continue;
+      try {
+        return await host.client.fetchJson<JupiterSwapInstructionsResponse>(
+          `${host.url}/swap/v1/swap-instructions`,
+          {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              ...this.getHeaders(),
+            },
+            body: bodyPayload,
+          },
+          '',
+          0
+        );
+      } catch (err) {
+        lastErr = err;
+        const msg = err instanceof Error ? err.message : String(err);
+        if (i < hosts.length - 1 && /429|Rate limited|timeout|fetch failed/i.test(msg)) {
+          continue;
+        }
+        throw err;
+      }
+    }
+    throw lastErr instanceof Error ? lastErr : new Error('Jupiter swap-instructions failed');
   }
 
   /**

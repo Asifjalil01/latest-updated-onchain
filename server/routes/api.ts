@@ -13,6 +13,7 @@ import { computeAnalyticsSummary } from '../engine/fees';
 import type { BotOrchestrator } from '../engine/pipeline';
 import type { BotSettings, ExecutionMode, LogSeverity, SseEventPayload } from '../types';
 import { sniperManager } from '../sniperManager';
+import { arbManager } from '../arbManager';
 
 function readPackageVersion(): string {
   try {
@@ -167,6 +168,7 @@ export function createApiRouter(orchestrator: BotOrchestrator, apiToken: string)
   const router = express.Router();
   const requireToken = createApiTokenMiddleware(apiToken);
   sniperManager.attachOrchestrator(orchestrator);
+  arbManager.attachOrchestrator(orchestrator);
 
   // Public health & auth setup routes
   router.get('/health', (_req: Request, res: Response) => {
@@ -1226,6 +1228,155 @@ export function createApiRouter(orchestrator: BotOrchestrator, apiToken: string)
       return;
     }
     res.json(sniperManager.runBacktest(parsed.data));
+  });
+
+  // =========================================================================
+  // Isolated Spot Arbitrage Bot Routes (/api/arbitrage/*)
+  // Completely separated from Sniper Bot state, database, and execution.
+  // =========================================================================
+  const arbSettingsPatchSchema = z
+    .object({
+      tradingEnabled: z.boolean().optional(),
+      tradeSizeSol: z.number().min(0.001).max(20).optional(),
+      maxSimultaneousPositions: z.number().int().min(0).max(20).optional(),
+      maxConcurrentBuys: z.number().int().min(1).max(5).optional(),
+      maxTotalInvestmentSol: z.number().positive().max(1000).optional(),
+      maxPositionExposureSol: z.number().positive().max(100).optional(),
+      maxDailyExpenditureSol: z.number().positive().max(5000).optional(),
+      maxDailyLossSol: z.number().positive().max(1000).optional(),
+      minNetProfitSol: z.number().min(0).max(10).optional(),
+      minLiquidityUsd: z.number().min(0).max(1e9).optional(),
+      maxTokenAgeMinutes: z.number().min(1).max(1440).optional(),
+      maxSlippageBps: z.number().int().min(10).max(2500).optional(),
+      maxPriceImpactPct: z.number().min(0.1).max(25).optional(),
+      maxTxFeeSol: z.number().positive().max(0.5).optional(),
+      priorityFeeSol: z.number().min(0).max(0.05).optional(),
+      maxPriorityFeeSol: z.number().min(0).max(0.1).optional(),
+      maxFailedTransactions: z.number().int().min(1).max(100).optional(),
+      requireAtomicExecution: z.boolean().optional(),
+      requireStrictSecurity: z.boolean().optional(),
+      maxRugCheckScore: z.number().min(0).max(100).optional(),
+      minLpLockedPct: z.number().min(0).max(100).optional(),
+      maxTop10HoldersPct: z.number().min(0).max(100).optional(),
+      maxSingleHolderPct: z.number().min(0).max(100).optional(),
+      maxDevHoldPct: z.number().min(0).max(100).optional(),
+      maxCreatorRuggedCoins: z.number().int().min(0).max(100).optional(),
+      blockActiveAuthorities: z.boolean().optional(),
+      blockToken2022Disallowed: z.boolean().optional(),
+      maxTransferFeeBps: z.number().int().min(0).max(2000).optional(),
+      quoteMaxAgeMs: z.number().int().min(1000).max(30000).optional(),
+      scanIntervalSec: z.number().int().min(1).max(60).optional(),
+      monitorWalletAddress: z.string().max(64).optional(),
+      customRpcUrl: z.string().max(300).optional(),
+      backupRpcUrl: z.string().max(300).optional(),
+      jupiterApiKey: z.string().max(200).optional(),
+    })
+    .strict();
+
+  router.get('/arbitrage/status', (_req: Request, res: Response) => {
+    res.json(arbManager.getStatusSnapshot());
+  });
+
+  router.post('/arbitrage/control', async (req: Request, res: Response) => {
+    const action = req.body?.action;
+    if (action === 'start') {
+      const result = await arbManager.start();
+      res.status(result.ok ? 200 : 400).json({ ...result, status: arbManager.getStatusSnapshot() });
+      return;
+    }
+    if (action === 'stop') {
+      const result = arbManager.stop();
+      res.json({ ...result, status: arbManager.getStatusSnapshot() });
+      return;
+    }
+    res.status(400).json({ ok: false, error: 'Invalid action (expected start | stop)' });
+  });
+
+  router.post('/arbitrage/mode', async (req: Request, res: Response) => {
+    const nextMode = req.body?.mode === 'live' ? 'live' : req.body?.mode === 'paper' ? 'paper' : null;
+    if (!nextMode) {
+      res.status(400).json({ ok: false, error: 'Invalid mode (expected paper | live)' });
+      return;
+    }
+    const confirmLive = req.body?.confirmLive === true;
+    const result = await arbManager.switchMode(nextMode, confirmLive);
+    res.status(result.ok ? 200 : 400).json({ ...result, status: arbManager.getStatusSnapshot() });
+  });
+
+  router.post('/arbitrage/settings', (req: Request, res: Response) => {
+    const payload = req.body?.settings ?? req.body;
+    const parsed = arbSettingsPatchSchema.safeParse(payload);
+    if (!parsed.success) {
+      res.status(400).json({ ok: false, error: parsed.error.issues[0]?.message || 'Invalid arbitrage settings' });
+      return;
+    }
+    const result = arbManager.updateSettings(parsed.data);
+    res.status(result.ok ? 200 : 400).json({ ...result, status: arbManager.getStatusSnapshot() });
+  });
+
+  router.post('/arbitrage/reset-defaults', (_req: Request, res: Response) => {
+    const settings = arbManager.resetDefaults();
+    res.json({ ok: true, settings, status: arbManager.getStatusSnapshot() });
+  });
+
+  router.post('/arbitrage/reset-paper', (_req: Request, res: Response) => {
+    const result = arbManager.resetPaperAccount();
+    res.json({ ...result, status: arbManager.getStatusSnapshot() });
+  });
+
+  router.post('/arbitrage/scan-once', async (req: Request, res: Response) => {
+    const autoExecute = req.body?.autoExecute === true;
+    const result = await arbManager.scanOnce(autoExecute);
+    res.json({ ...result, status: arbManager.getStatusSnapshot() });
+  });
+
+  router.post('/arbitrage/execute', async (req: Request, res: Response) => {
+    const opportunityId = typeof req.body?.opportunityId === 'string' ? req.body.opportunityId.trim() : '';
+    if (!opportunityId) {
+      res.status(400).json({ ok: false, error: 'opportunityId is required' });
+      return;
+    }
+    const result = await arbManager.executeOpportunityById(opportunityId);
+    res.status(result.ok ? 200 : 400).json({ ...result, status: arbManager.getStatusSnapshot() });
+  });
+
+  router.post('/arbitrage/reconcile', async (_req: Request, res: Response) => {
+    const wallet = await arbManager.reconcileWallets();
+    res.json({ ok: true, wallet, status: arbManager.getStatusSnapshot() });
+  });
+
+  router.get('/arbitrage/export-csv', (req: Request, res: Response) => {
+    const mode = req.query.mode === 'live' ? 'live' : req.query.mode === 'paper' ? 'paper' : undefined;
+    const csv = arbManager.exportTradesCsv(mode);
+    res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+    res.setHeader(
+      'Content-Disposition',
+      `attachment; filename="arbitrage-${mode || arbManager.readSettings().mode}-trades.csv"`
+    );
+    res.send(csv);
+  });
+
+  // Python Worker Bridge Endpoints (authenticated via x-api-token)
+  router.post('/arbitrage/bridge/scan', async (_req: Request, res: Response) => {
+    const result = await arbManager.scanOnce(false);
+    const snap = arbManager.getStatusSnapshot();
+    res.json({
+      ok: result.ok,
+      tokens: snap.discoveredTokens,
+      opportunities: result.opportunities,
+      wallet: snap.wallet,
+      metrics: snap.metrics,
+    });
+  });
+
+  router.post('/arbitrage/bridge/execute', async (req: Request, res: Response) => {
+    const opportunityId = typeof req.body?.opportunityId === 'string' ? req.body.opportunityId.trim() : '';
+    if (!opportunityId) {
+      res.status(400).json({ ok: false, error: 'opportunityId is required' });
+      return;
+    }
+    const result = await arbManager.executeOpportunityById(opportunityId);
+    res.status(result.ok ? 200 : 400).json(result);
   });
 
   return router;

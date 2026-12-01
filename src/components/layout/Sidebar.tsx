@@ -1,5 +1,6 @@
 import React from 'react';
 import {
+  ArrowLeftRight,
   BarChart3,
   ChevronLeft,
   ChevronRight,
@@ -55,6 +56,12 @@ const NAV_ITEMS: Array<{
     label: 'Wallets & Tools',
     description: 'Server wallet signer unlock, ATA rent reclaim, orphan sweep, DEX scorecard, and What-If backtester.',
     icon: Wallet,
+  },
+  {
+    id: 'arbitrage',
+    label: 'Spot Arbitrage',
+    description: 'Standalone Python cross-DEX atomic spot arbitrage bot for newly launched Solana tokens.',
+    icon: ArrowLeftRight,
   },
 ];
 

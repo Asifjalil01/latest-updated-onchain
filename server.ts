@@ -14,6 +14,7 @@ import { PumpPortalWsProvider } from './server/providers/pumpportal';
 import { BotOrchestrator } from './server/engine/pipeline';
 import { createApiRouter } from './server/routes/api';
 import { sniperManager } from './server/sniperManager';
+import { arbManager } from './server/arbManager';
 
 async function bootstrapServer() {
   const env = loadAppEnv();
@@ -42,6 +43,7 @@ async function bootstrapServer() {
     pumpPortal
   );
   sniperManager.attachOrchestrator(orchestrator);
+  arbManager.attachOrchestrator(orchestrator);
 
   // Non-blocking initial health + price check
   void orchestrator.refreshSolPrice();
@@ -80,6 +82,7 @@ async function bootstrapServer() {
 
   const shutdown = () => {
     sniperManager.stop();
+    arbManager.stop();
     orchestrator.shutdown();
     db.close();
     server.close(() => process.exit(0));

@@ -48,6 +48,7 @@ export function CommandPalette() {
       nav('settings', 'Settings & Shield'),
       nav('logs', 'Scan Logs'),
       nav('wallets', 'Wallets & Tools'),
+      nav('arbitrage', 'Spot Arbitrage'),
       {
         id: 'toggle_bot',
         label: isRunning ? 'Action: Stop Bot' : 'Action: Start Bot',

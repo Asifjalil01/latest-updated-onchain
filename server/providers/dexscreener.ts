@@ -231,4 +231,38 @@ export class DexScreenerProvider {
 
     return consolidated;
   }
+
+  /**
+   * Returns ALL pools per mint (uncollapsed) so the Arbitrage engine can inspect Pool A vs Pool B spreads.
+   */
+  async fetchAllPairsForMints(mints: string[], cacheTtlMs = 3_000): Promise<Map<string, CandidateToken[]>> {
+    const byMint = new Map<string, CandidateToken[]>();
+    const unique = Array.from(new Set(mints.filter((m) => m && m !== WSOL_MINT)));
+
+    for (let i = 0; i < unique.length; i += 30) {
+      const chunk = unique.slice(i, i + 30);
+      try {
+        const pairs = await this.http.fetchJson<DexScreenerPair[]>(
+          `https://api.dexscreener.com/tokens/v1/solana/${chunk.join(',')}`,
+          undefined,
+          `ds_allpools_${chunk.join('_').slice(0, 64)}`,
+          cacheTtlMs
+        );
+        if (!Array.isArray(pairs)) continue;
+        for (const pair of pairs) {
+          const mapped = this.mapPairToCandidate(pair, 'dexscreener_pool');
+          if (!mapped || !mapped.pairAddress) continue;
+          const arr = byMint.get(mapped.mint) ?? [];
+          if (!arr.some((p) => p.pairAddress === mapped.pairAddress)) {
+            arr.push(mapped);
+            byMint.set(mapped.mint, arr);
+          }
+        }
+      } catch {
+        // resilient chunking
+      }
+    }
+
+    return byMint;
+  }
 }
